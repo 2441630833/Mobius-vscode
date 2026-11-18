@@ -76,14 +76,17 @@ suite('Continue selection evidence', () => {
 		assert.ok(new SelectionEvidenceTracker().add(failed));
 	});
 
-	test('shows successful stack detection and recommendations without claiming adoption', () => {
+	test('shows successful stack detection without prematurely emitting routing candidates', () => {
 		assert.strictEqual(shouldShowEccPreflight(true), true);
 		assert.strictEqual(shouldShowEccPreflight(false), true);
 		const text = formatEccPreflight({ ok: true, summary: 'Active', matchedSkills: ['react-patterns'], matchedAgents: ['reviewer'], projectType: { primary: 'typescript', languages: ['typescript'], frameworks: ['react'] } });
 		assert.ok(text.includes('detected stack: typescript, react'));
-		assert.ok(text.includes('suggested skills: react-patterns'));
-		assert.ok(text.includes('ECC agent profiles: reviewer'));
+		assert.ok(!text.includes('suggested skills:'));
+		assert.ok(!text.includes('ECC agent profiles:'));
 		assert.ok(!text.includes('decides whether to use'));
+		const candidates = formatRoutingCandidates(['frontend-design', 'react-patterns'], ['reviewer']);
+		assert.ok(candidates.includes('suggested skills: frontend-design, react-patterns'));
+		assert.ok(candidates.includes('ECC agent profiles: reviewer'));
 	});
 
 	test('formats concise, distinct selection outcomes and preserves paths', () => {

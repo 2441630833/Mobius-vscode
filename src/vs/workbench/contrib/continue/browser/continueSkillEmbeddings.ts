@@ -85,7 +85,8 @@ export class ContinueSkillEmbeddingIndex {
 
 		let embedByUri = new Map<string, number>();
 		try {
-			const queryVector = embedTextLocal(message);
+			const expandedQuery = expandCjkTermsForSkillRouting(message);
+			const queryVector = embedTextLocal(expandedQuery);
 			if (queryVector) {
 				this._logService.info(
 					`[MobiusEmbed] skill-in-process hash queryChars=${message.length} (not Ollama)`,
@@ -194,7 +195,8 @@ export class ContinueSkillEmbeddingIndex {
 			.sort((a, b) => b.score - a.score)
 			.slice(0, LEXICAL_RECALL_TOP_K);
 
-		const queryVector = embedTextLocal(message);
+		const expandedQuery = expandCjkTermsForSkillRouting(message);
+		const queryVector = embedTextLocal(expandedQuery);
 		const embedByUri = new Map<string, number>();
 		if (queryVector) {
 			const sims: { uri: string; sim: number }[] = [];
@@ -320,6 +322,37 @@ export class ContinueSkillEmbeddingIndex {
 			this._vectors.set(key, { textHash, vector });
 		}
 	}
+}
+
+const CJK_SKILL_ROUTING_GLOSSARY: readonly [RegExp, string][] = [
+	[/测试|单测|单元测试|集成测试|联调|回归|验收|验证|可用|无误|跑通|试运行|全功能|所有功能/, 'test testing verification e2e qa'],
+	[/修复|修\s*bug|调试|排查|诊断|故障|报错|错误|失败|崩溃|异常/, 'debug fix error troubleshooting'],
+	[/更新|升级|安装|部署|发布|构建|打包|容器|镜像|脚本/, 'update upgrade deployment build docker'],
+	[/前端|页面|界面|组件|样式|布局|视觉|交互|设计|网页/, 'frontend ui design layout component page'],
+	[/后端|接口|服务端|微服务|路由|鉴权|权限/, 'backend api endpoint routing auth'],
+	[/数据库|迁移|索引|慢查询|表结构/, 'database sql migration postgres mysql'],
+	[/安全|审计|漏洞|扫描|加密|防护/, 'security audit review scan'],
+	[/重构|清理|优化|性能|加速|延迟|卡顿/, 'refactor cleanup performance optimization'],
+	[/审查|评审|检视/, 'code review'],
+	[/架构|方案|规划|计划|路线图/, 'architecture plan roadmap'],
+	[/文档|说明|注释|手册|指南/, 'documentation docs'],
+	[/技能|自动路由|路由/, 'skill routing'],
+	[/记忆|上下文/, 'memory context'],
+	[/视频|动画|剪辑/, 'video animation'],
+];
+
+/**
+ * Append English equivalents for common CJK engineering terms so cross-lingual
+ * queries match English skill names, descriptions, and hashed embeddings.
+ */
+export function expandCjkTermsForSkillRouting(text: string): string {
+	const extras: string[] = [];
+	for (const [pattern, keywords] of CJK_SKILL_ROUTING_GLOSSARY) {
+		if (pattern.test(text)) {
+			extras.push(keywords);
+		}
+	}
+	return extras.length ? `${text} ${extras.join(' ')}` : text;
 }
 
 /**

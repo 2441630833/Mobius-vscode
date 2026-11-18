@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -158,6 +159,58 @@ export function quotePs(text: string): string {
 	return `'${text.replace(/'/g, "''")}'`;
 }
 
+export function quoteSh(text: string): string {
+	if (/^[a-zA-Z0-9_./:=+-]+$/.test(text)) {
+		return text;
+	}
+	return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+export async function resolveBundledElectronBinary(
+	appRoot: string | undefined,
+	fileService: IFileService | undefined,
+): Promise<URI | undefined> {
+	if (!appRoot || !fileService) {
+		return undefined;
+	}
+	const appRootUri = URI.file(appRoot);
+	const candidates = [
+		URI.joinPath(appRootUri, '..', '..', 'mobius'),
+		URI.joinPath(appRootUri, '..', '..', 'MacOS', 'Mobius'),
+		URI.joinPath(appRootUri, '..', '..', 'MacOS', 'Electron'),
+	];
+	for (const candidate of candidates) {
+		try {
+			if (await fileService.exists(candidate)) {
+				return candidate;
+			}
+		} catch {
+			// continue search
+		}
+	}
+	return undefined;
+}
+
+export async function buildEccNodeCommand(
+	scriptUri: URI,
+	args: readonly string[],
+	appRoot?: string,
+	fileService?: IFileService,
+): Promise<string> {
+	if (isWindows) {
+		const quotedArgs = args.map(a => quotePs(a)).join(' ');
+		return `node ${quotePs(scriptUri.fsPath)}${quotedArgs ? ` ${quotedArgs}` : ''}`;
+	}
+	const bundledBin = await resolveBundledElectronBinary(appRoot, fileService);
+	const quotedScript = quoteSh(scriptUri.fsPath);
+	const quotedArgs = args.map(a => quoteSh(a)).join(' ');
+	const tail = `${quotedScript}${quotedArgs ? ` ${quotedArgs}` : ''}`;
+	if (!bundledBin) {
+		return `node ${tail}`;
+	}
+	return `sh -c 'command -v node >/dev/null 2>&1 && exec node "$@" || exec env ELECTRON_RUN_AS_NODE=1 "$0" "$@"' ${quoteSh(bundledBin.fsPath)} ${tail}`;
+}
+
 export interface EccPreflightResult {
 	readonly ok: boolean;
 	readonly summary: string;
@@ -221,6 +274,7 @@ export async function executeEccPreflight(
 	token: CancellationToken,
 	commandService?: ICommandService,
 	fileService?: IFileService,
+	appRoot?: string,
 ): Promise<EccPreflightResult> {
 	if (!eccRoot) {
 		return {
@@ -262,8 +316,8 @@ export async function executeEccPreflight(
 		chatRequestId: request.requestId,
 	};
 
-	const safePrompt = prompt.slice(0, 400).replace(/["'`$\\]/g, ' ');
-	const cmd = `node ${quotePs(preflightScriptUri.fsPath)} --json "${safePrompt}"`;
+	const safePrompt = prompt.slice(0, 400).replace(/["'`$\\\r\n]/g, ' ');
+	const cmd = await buildEccNodeCommand(preflightScriptUri, ['--json', safePrompt], appRoot, fileService);
 
 	try {
 		logService.info(`[Continue][ECC] Running preflight for request: "${prompt.slice(0, 60)}"`);
@@ -430,17 +484,18 @@ export async function executeEccTool(
 	if (toolName === 'ecc_consult') {
 		const query = typeof args.query === 'string' ? args.query.trim() : '';
 		const scriptUri = await resolveEccPreflightScriptUri(eccRoot, host.fileService);
-		const cmd = `node ${quotePs(scriptUri.fsPath)} --json "${query.replace(/["'`$\\]/g, ' ')}"`;
+		const safeQuery = query.replace(/["'`$\\\r\n]/g, ' ');
+		const cmd = await buildEccNodeCommand(scriptUri, ['--json', safeQuery], host.appRoot, host.fileService);
 		return executeRunTerminalCommand(toolsService, logService, context, cmd, true, token);
 	}
 
 	// ecc_run or generic ecc
 	const subcmd = typeof args.command === 'string' ? args.command.trim() : 'status';
 	const extraArgs = Array.isArray(args.args)
-		? args.args.map(a => quotePs(String(a))).join(' ')
-		: '';
+		? args.args.map(a => String(a))
+		: [];
 	const cliScriptUri = await resolveEccCliScriptUri(eccRoot, host.fileService);
-	const cmd = `node ${quotePs(cliScriptUri.fsPath)} ${quotePs(subcmd)} ${extraArgs}`.trim();
+	const cmd = await buildEccNodeCommand(cliScriptUri, [subcmd, ...extraArgs], host.appRoot, host.fileService);
 	logService.info(`[Continue][ECC] Executing command: ${cmd}`);
 	return executeRunTerminalCommand(toolsService, logService, context, cmd, true, token);
 }
@@ -583,6 +638,6 @@ export function registerContinueEccWorkflowContribution(): void {
 	registerWorkbenchContribution2(
 		ContinueEccWorkflowContribution.ID,
 		ContinueEccWorkflowContribution,
-		WorkbenchPhase.AfterRestored,
+		WorkbenchPhase.BlockRestore,
 	);
 }

@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isWindows } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -11,6 +12,7 @@ import { IWorkspaceContextService } from '../../../../../platform/workspace/comm
 import { ILanguageModelToolsService } from '../../../chat/common/tools/languageModelToolsService.js';
 import {
 	buildEccAdvisory,
+	buildEccNodeCommand,
 	collectEccCandidates,
 	ECC_ROOT_FOLDER,
 	ECC_BRIDGE_TOOL_DEFINITIONS,
@@ -20,6 +22,8 @@ import {
 	isEccTool,
 	PACKAGED_ECC_FOLDER,
 	quotePs,
+	quoteSh,
+	resolveBundledElectronBinary,
 	resolveEccRootUri,
 } from '../../browser/continueEccWorkflow.js';
 
@@ -206,5 +210,30 @@ suite('ContinueEccWorkflow', () => {
 		const root = await findEccRootUri(mockFileService, undefined, mockWorkspace, 'C:/Programs/Mobius/resources/app');
 		assert.ok(root);
 		assert.strictEqual(root.path.includes('mobius-ecc'), true);
+	});
+
+	test('quoteSh and buildEccNodeCommand handle POSIX Electron fallback', async () => {
+		assert.strictEqual(quoteSh('simple/path.js'), 'simple/path.js');
+		assert.strictEqual(quoteSh("it's a test"), "'it'\\''s a test'");
+
+		const mockFileService = {
+			exists: async (uri: URI) => uri.path.endsWith('/mobius'),
+		} as any;
+		const bin = await resolveBundledElectronBinary('/usr/share/mobius/resources/app', mockFileService);
+		assert.ok(bin);
+		assert.strictEqual(bin.path.endsWith('/usr/share/mobius/mobius'), true);
+
+		const cmd = await buildEccNodeCommand(
+			URI.file('/usr/share/mobius/resources/mobius-ecc/scripts/ecc-agent-preflight.js'),
+			['--json', 'test query'],
+			'/usr/share/mobius/resources/app',
+			mockFileService,
+		);
+		if (isWindows) {
+			assert.ok(cmd.startsWith('node '));
+		} else {
+			assert.ok(cmd.includes('ELECTRON_RUN_AS_NODE=1'));
+			assert.ok(cmd.includes('command -v node'));
+		}
 	});
 });

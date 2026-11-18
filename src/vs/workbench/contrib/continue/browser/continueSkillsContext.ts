@@ -21,7 +21,7 @@ import {
 	PromptsStorage,
 } from '../../chat/common/promptSyntax/service/promptsService.js';
 import { getChatSessionType } from '../../chat/common/model/chatUri.js';
-import { ContinueSkillEmbeddingIndex } from './continueSkillEmbeddings.js';
+import { ContinueSkillEmbeddingIndex, expandCjkTermsForSkillRouting } from './continueSkillEmbeddings.js';
 import { ContinueSkillFeedbackStore } from './continueSkillFeedback.js';
 import { CCGS_ROOT_FOLDER, isGameModeExplicitlySelected } from './continueGameStudioWorkflow.js';
 import { GF3A_ROOT_FOLDER } from './continueGameFactory3AWorkflow.js';
@@ -67,6 +67,8 @@ const EXECUTION_SKILL_HINTS = [
 /** UI / web page design skills — should win over document or git skills for page-design briefs. */
 const DESIGN_UI_SKILL_HINTS = [
 	'frontend-design',
+	'frontend-patterns',
+	'frontend-design-direction',
 	'canvas-design',
 	'design-html',
 	'design-shotgun',
@@ -108,7 +110,7 @@ const INTENT_HINTS: readonly { readonly patterns: readonly RegExp[]; readonly sk
 			/(视频|video).{0,20}(高度|height|太高)/i,
 			/\b(fix|adjust|match|align).{0,40}\b(height|width|layout|css|video)\b/i,
 		],
-		skillHints: ['frontend-design', 'canvas-design', 'design-html'],
+		skillHints: ['frontend-design', 'frontend-patterns', 'frontend-design-direction', 'canvas-design', 'design-html'],
 	},
 	{
 		patterns: [
@@ -127,12 +129,12 @@ const INTENT_HINTS: readonly { readonly patterns: readonly RegExp[]; readonly sk
 	},
 	{
 		patterns: [
-			/\b(test|testing|qa|bug|regress|e2e|unit.?test)\b/i,
-			/(测试|修.?bug|缺陷|回归|单测|联调)/,
+			/\b(test|testing|qa|bug|regress|e2e|unit.?test|verif)\b/i,
+			/(测试|修.?bug|缺陷|回归|单测|联调|验收|无误|可用)/,
 			/(能不能正常|能否正常|能否运行|跑通|跑起来|运行正常|是否正常|试运行|验证一下)/,
 			/\b(run|verify|sanity|smoke.?test)\b.+\b(project|app|build|normally?)\b/i,
 		],
-		skillHints: ['qa', 'qa-only', 'systematic-debugging', 'webapp-testing', 'verification-before-completion'],
+		skillHints: ['qa', 'qa-only', 'systematic-debugging', 'webapp-testing', 'verification-before-completion', 'verification-loop', 'e2e-testing', 'tdd-workflow'],
 	},
 	{
 		patterns: [
@@ -143,10 +145,10 @@ const INTENT_HINTS: readonly { readonly patterns: readonly RegExp[]; readonly sk
 	},
 	{
 		patterns: [
-			/\b(debug|investigate|root.?cause|stack.?trace)\b/i,
-			/(排查|调试|根因|报错|崩溃|挂了)/,
+			/\b(debug|investigate|root.?cause|stack.?trace|error|fail(ed|ure)?)\b/i,
+			/(排查|调试|根因|报错|崩溃|挂了|失败|修复)/,
 		],
-		skillHints: ['systematic-debugging', 'investigate', 'qa'],
+		skillHints: ['systematic-debugging', 'investigate', 'qa', 'error-handling', 'agent-introspection-debugging'],
 	},
 	{
 		patterns: [
@@ -156,7 +158,35 @@ const INTENT_HINTS: readonly { readonly patterns: readonly RegExp[]; readonly sk
 			/\bcode\s*review\b/i,
 			/(提交|合并|代码审查|拉取请求|分支)/,
 		],
-		skillHints: ['requesting-code-review', 'receiving-code-review', 'finishing-a-development-branch', 'using-git-worktrees', 'update-pr'],
+		skillHints: ['requesting-code-review', 'receiving-code-review', 'finishing-a-development-branch', 'using-git-worktrees', 'update-pr', 'git-workflow', 'code-review'],
+	},
+	{
+		patterns: [
+			/\b(backend|api|endpoint|database|sql|migration|schema|postgres|mysql|redis)\b/i,
+			/(后端|接口|服务端|数据库|表结构|迁移|索引|慢查询)/,
+		],
+		skillHints: ['backend-patterns', 'api-design', 'database-migrations', 'postgres-patterns', 'mysql-patterns', 'redis-patterns'],
+	},
+	{
+		patterns: [
+			/\b(security|audit|vulnerab|auth|xss|csrf|owasp)\b/i,
+			/(安全|审计|漏洞|权限|鉴权|扫描)/,
+		],
+		skillHints: ['security-review', 'security-scan', 'agent-security-hardening'],
+	},
+	{
+		patterns: [
+			/\b(deploy|deployment|docker|container|package|installer|upgrade|release)\b/i,
+			/(部署|打包|构建|发布|升级|更新|安装|容器|镜像)/,
+		],
+		skillHints: ['deployment-patterns', 'docker-patterns', 'git-workflow'],
+	},
+	{
+		patterns: [
+			/\b(refactor|optimiz|performance|latency|cleanup)\b/i,
+			/(重构|优化|性能|清理|卡顿|延迟)/,
+		],
+		skillHints: ['backend-patterns', 'react-performance', 'strategic-compact', 'latency-critical-systems'],
 	},
 	{
 		patterns: [
@@ -550,8 +580,10 @@ export function rankSkillsForMessage(
 	skills: readonly IAgentSkill[],
 	workspaceRoots?: readonly URI[],
 ): RankedSkill[] {
-	const msgLower = message.toLowerCase();
-	const msgTokens = tokenize(message);
+	const rawMsgLower = message.toLowerCase();
+	const expandedMessage = expandCjkTermsForSkillRouting(message);
+	const msgLower = expandedMessage.toLowerCase();
+	const msgTokens = tokenize(expandedMessage);
 	const intentBoosts = collectIntentBoosts(message);
 
 	const filteredSkills = (workspaceRoots && workspaceRoots.length > 0)
@@ -573,7 +605,7 @@ export function rankSkillsForMessage(
 		const descTokens = tokenize(skill.description ?? '');
 
 		// Exact / near-exact name in message
-		if (msgLower.includes(nameLower)) {
+		if (rawMsgLower.includes(nameLower)) {
 			score += 10;
 		}
 		for (const t of nameTokens) {
@@ -1127,7 +1159,16 @@ export function skillsConflict(a: string, b: string, message?: string): boolean 
 type IntentDomain = 'design-ui' | 'scaffold-code' | 'document-ppt' | 'document-word' | 'document-excel' | 'document-pdf' | 'git-pr' | 'mcp' | 'test-verify';
 
 /** QA / debug / run-check skills — should not pair with office-document skills on verify-only prompts. */
-const TEST_DEBUG_SKILL_HINTS = ['systematic-debugging', 'qa', 'webapp-testing', 'verification'] as const;
+const TEST_DEBUG_SKILL_HINTS = [
+	'systematic-debugging',
+	'qa',
+	'webapp-testing',
+	'verification',
+	'e2e-testing',
+	'tdd-workflow',
+	'error-handling',
+	'agent-introspection-debugging',
+] as const;
 
 function detectIntentDomains(message: string): Set<IntentDomain> {
 	const domains = new Set<IntentDomain>();
@@ -1368,7 +1409,7 @@ export function hasMcpIntent(message: string): boolean {
 export function hasTestVerifyIntent(message: string): boolean {
 	return /\b(test|testing|verify|sanity|smoke.?test)\b/i.test(message)
 		|| /\b(run|start)\b.+\b(project|app|build|server)\b/i.test(message)
-		|| /(测试|试运行|能不能正常|能否正常|能否运行|跑起来|跑通|是否正常|运行正常|验证一下|能不能运行)/.test(message);
+		|| /(测试|试运行|能不能正常|能否正常|能否运行|跑起来|跑通|是否正常|运行正常|验证一下|能不能运行|无误|可用)/.test(message);
 }
 
 /**

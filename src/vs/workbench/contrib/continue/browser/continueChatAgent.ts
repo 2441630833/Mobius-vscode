@@ -813,7 +813,6 @@ class ContinueChatAgent implements IChatAgentImplementation {
 		let eccRoot: URI | undefined;
 		const selectionEvidence = new SelectionEvidenceTracker();
 		let eccPreflightResult: import('./continueEccWorkflow.js').EccPreflightResult | undefined;
-		let eccCandidatesShown = false;
 		if (isAgentMode) {
 			eccRoot = await findEccRootUri(this._fileService, cwd, this._workspaceService, this._getAppRoot())
 				?? resolveEccRootUri(cwd, this._workspaceService, this._getAppRoot());
@@ -827,6 +826,7 @@ class ContinueChatAgent implements IChatAgentImplementation {
 					token,
 					this._commandService,
 					this._fileService,
+					this._getAppRoot(),
 				);
 				if (shouldShowEccPreflight(eccPreflightResult.ok) && eccPreflightResult.summary) {
 					const content = new MarkdownString();
@@ -836,7 +836,6 @@ class ContinueChatAgent implements IChatAgentImplementation {
 						kind: eccPreflightResult.ok ? 'markdownContent' : 'warning',
 						content,
 					}]);
-					eccCandidatesShown = eccPreflightResult.ok;
 				}
 			}
 		}
@@ -1089,7 +1088,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			: undefined;
 
 		const eccAdvisory = isAgentMode ? buildEccAdvisory(eccPreflightResult) : undefined;
-		if (isAgentMode && !eccCandidatesShown) {
+		if (isAgentMode) {
 			const content = new MarkdownString();
 			content.appendText(formatRoutingCandidates(routedSkillNames, eccPreflightResult?.matchedAgents ?? []));
 			content.appendMarkdown('\n\n');

@@ -20,6 +20,7 @@ import {
 	selectAutoRoutedSkills,
 	simulateLexicalSkillRouting,
 } from '../../browser/continueSkillsContext.js';
+import { ContinueSkillEmbeddingIndex } from '../../browser/continueSkillEmbeddings.js';
 
 function skill(path: string, name: string, description: string): IAgentSkill {
 	return {
@@ -202,5 +203,36 @@ suite('Mobius generated skills auto-route', () => {
 		);
 		assert.ok(!routing.routed.includes('debug-stale-cms-content'), `routed should not include foreign skill, got: ${routing.routed.join(',')}`);
 		assert.ok(routing.routed.includes('docker-compose-deploy'), `routed should include current workspace skill, got: ${routing.routed.join(',')}`);
+	});
+
+	test('Chinese engineering prompts route English ECC skills in lexical and warm hybrid modes', async () => {
+		const eccVerify = skill('/app/resources/mobius-ecc/skills/verification-loop/SKILL.md', 'verification-loop', 'Run comprehensive verification tests and quality checks before release.');
+		const eccE2e = skill('/app/resources/mobius-ecc/skills/e2e-testing/SKILL.md', 'e2e-testing', 'End-to-end testing patterns and QA test verification.');
+		const eccBackend = skill('/app/resources/mobius-ecc/skills/backend-patterns/SKILL.md', 'backend-patterns', 'Backend architecture, API endpoints, database queries, and optimization.');
+		const eccSecurity = skill('/app/resources/mobius-ecc/skills/security-review/SKILL.md', 'security-review', 'Security audit checklist for authentication, permissions, and vulnerabilities.');
+		const eccSkills = [eccVerify, eccE2e, eccBackend, eccSecurity];
+
+		const r1 = simulateLexicalSkillRouting('帮我修复linux更新失败并测试所有功能', eccSkills);
+		assert.ok(r1.routed.length > 0, `expected routed skills, got top=${JSON.stringify(r1.top)}`);
+		assert.ok(r1.routed.includes('verification-loop') || r1.routed.includes('e2e-testing'), `routed=${r1.routed.join(',')}`);
+
+		const r2 = simulateLexicalSkillRouting('优化后端接口和数据库慢查询', eccSkills);
+		assert.ok(r2.routed.includes('backend-patterns'), `routed=${r2.routed.join(',')}`);
+
+		const r3 = simulateLexicalSkillRouting('做一次代码安全审计', eccSkills);
+		assert.ok(r3.routed.includes('security-review'), `routed=${r3.routed.join(',')}`);
+
+		// Verify real warm-cache hybrid fusion (lexical + in-process hashed embedding)
+		const index = new ContinueSkillEmbeddingIndex(
+			{ readFile: async () => ({ value: { toString: () => '' } }) } as any,
+			{ info() {}, trace() {}, warn() {} } as any,
+		);
+		await index.warmup(async () => ({
+			invocable: eccSkills,
+			catalog: '<skills/>',
+			bodies: new Map(eccSkills.map(s => [s.uri.toString(), s.description ?? ''])),
+		}));
+		const fastCtx = buildContinueSkillsContextFast('测试所有的功能无误可用', index, undefined, { info() {}, trace() {} } as any);
+		assert.ok(fastCtx && fastCtx.routedSkillNames.length > 0, 'warm hybrid cache must route skills for Chinese verification prompt');
 	});
 });
