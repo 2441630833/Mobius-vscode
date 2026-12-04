@@ -47,6 +47,13 @@ export interface IMobiusHarnessServices {
 	readonly dialogService: IDialogService;
 }
 
+export interface IMobiusHarnessRoutingContext {
+	readonly skillCatalog?: string;
+	readonly skillAttachments?: readonly string[];
+	readonly activeAgentPrompt?: string;
+	readonly agentsCatalogPrompt?: string;
+}
+
 export interface IMobiusHarnessTurnContext {
 	readonly request: IChatAgentRequest;
 	readonly progress: (parts: IChatProgress[]) => void;
@@ -54,6 +61,7 @@ export interface IMobiusHarnessTurnContext {
 	readonly token: CancellationToken;
 	readonly modelId: string;
 	readonly cwd?: URI;
+	readonly routingContext?: IMobiusHarnessRoutingContext;
 	readonly services: IMobiusHarnessServices;
 	readonly executeTool: (
 		call: { name: string; parameters?: Record<string, unknown>; toolCallId: string },

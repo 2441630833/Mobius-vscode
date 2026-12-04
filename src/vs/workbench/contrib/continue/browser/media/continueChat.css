@@ -123,3 +123,29 @@
 	border-color: var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.18));
 }
 
+/* Mobius Auto-Routing capability card in the chat response stream */
+.interactive-session .chat-markdown-part blockquote:has(.codicon-sparkle),
+.interactive-session .chat-markdown-part blockquote:has(.codicon-layers) {
+	margin: 4px 0 10px 0;
+	padding: 6px 10px;
+	border-left: 3px solid var(--vscode-textLink-foreground, #3794ff);
+	border-radius: 0 6px 6px 0;
+	background: var(--vscode-textBlockQuote-background, rgba(127, 127, 127, 0.08));
+	font-size: 12px;
+	line-height: 1.55;
+}
+
+.interactive-session .chat-markdown-part blockquote:has(.codicon-sparkle) p,
+.interactive-session .chat-markdown-part blockquote:has(.codicon-layers) p {
+	margin: 0;
+}
+
+.interactive-session .chat-markdown-part blockquote:has(.codicon-sparkle) a code,
+.interactive-session .chat-markdown-part blockquote:has(.codicon-layers) a code {
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
+	color: var(--vscode-textLink-foreground, #3794ff);
+}
+
+

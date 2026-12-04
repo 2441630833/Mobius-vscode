@@ -252,6 +252,9 @@ export function buildEccAdvisory(result: EccPreflightResult | undefined): string
 	if (result.matchedSkills && result.matchedSkills.length > 0) {
 		lines.push(`Suggested relevant ECC skills: ${result.matchedSkills.slice(0, 3).join(', ')}.`);
 	}
+	if (result.matchedAgents && result.matchedAgents.length > 0) {
+		lines.push(`Suggested relevant ECC agent profiles: ${result.matchedAgents.slice(0, 3).join(', ')}.`);
+	}
 
 	lines.push(
 		'Optional tool ecc_consult is available if deep architectural analysis is needed.',
@@ -638,6 +641,6 @@ export function registerContinueEccWorkflowContribution(): void {
 	registerWorkbenchContribution2(
 		ContinueEccWorkflowContribution.ID,
 		ContinueEccWorkflowContribution,
-		WorkbenchPhase.BlockRestore,
+		WorkbenchPhase.BlockStartup,
 	);
 }

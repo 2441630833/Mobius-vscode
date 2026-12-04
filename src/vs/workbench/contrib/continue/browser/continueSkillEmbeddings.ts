@@ -161,6 +161,14 @@ export class ContinueSkillEmbeddingIndex {
 		return this._warm && this._invocable.length > 0;
 	}
 
+	invalidate(): void {
+		this._warm = false;
+		this._invocable = [];
+		this._catalog = '';
+		this._bodies.clear();
+		this._vectors.clear();
+	}
+
 	getCachedInvocable(): readonly IAgentSkill[] {
 		return this._invocable;
 	}
@@ -325,18 +333,26 @@ export class ContinueSkillEmbeddingIndex {
 }
 
 const CJK_SKILL_ROUTING_GLOSSARY: readonly [RegExp, string][] = [
-	[/测试|单测|单元测试|集成测试|联调|回归|验收|验证|可用|无误|跑通|试运行|全功能|所有功能/, 'test testing verification e2e qa'],
-	[/修复|修\s*bug|调试|排查|诊断|故障|报错|错误|失败|崩溃|异常/, 'debug fix error troubleshooting'],
-	[/更新|升级|安装|部署|发布|构建|打包|容器|镜像|脚本/, 'update upgrade deployment build docker'],
-	[/前端|页面|界面|组件|样式|布局|视觉|交互|设计|网页/, 'frontend ui design layout component page'],
-	[/后端|接口|服务端|微服务|路由|鉴权|权限/, 'backend api endpoint routing auth'],
-	[/数据库|迁移|索引|慢查询|表结构/, 'database sql migration postgres mysql'],
-	[/安全|审计|漏洞|扫描|加密|防护/, 'security audit review scan'],
-	[/重构|清理|优化|性能|加速|延迟|卡顿/, 'refactor cleanup performance optimization'],
-	[/审查|评审|检视/, 'code review'],
-	[/架构|方案|规划|计划|路线图/, 'architecture plan roadmap'],
-	[/文档|说明|注释|手册|指南/, 'documentation docs'],
-	[/技能|自动路由|路由/, 'skill routing'],
+	[/测试|单测|单元测试|集成测试|端到端|联调|回归|验收|验证|可用|无误|跑通|试运行|全功能|所有功能/, 'test testing tdd verification e2e qa'],
+	[/修复|修\s*bug|调试|排查|诊断|故障|报错|错误|失败|崩溃|异常|定位/i, 'debug debugging fix error troubleshooting root-cause'],
+	[/编译|构建|打包|类型错误|构建失败|编译报错/, 'build compile error resolver typescript'],
+	[/更新|升级|安装|部署|发布|容器|镜像|脚本|流水线|\bci\b/i, 'update upgrade deployment build docker ci release'],
+	[/前端|页面|界面|组件|样式|布局|视觉|交互|设计|网页|响应式/, 'frontend ui design layout component page react vue css'],
+	[/无障碍|可访问性|读屏|\ba11y\b|\baria\b/i, 'accessibility a11y aria wcag'],
+	[/后端|接口|服务端|微服务|路由|鉴权|权限|\bapi\b/i, 'backend api endpoint routing auth server'],
+	[/数据库|迁移|索引|慢查询|表结构|\bsql\b(?!\s*injection)|\b(?:postgres|postgresql|mysql|redis)\b/i, 'database sql migration postgres mysql redis schema query'],
+	[/安全|审计|漏洞|扫描|加密|防护|渗透|鉴权/, 'security audit review scan vulnerability hardening'],
+	[/重构|清理|冗余|死代码|简化|优化|性能|加速|延迟|卡顿|内存泄漏/, 'refactor cleanup performance optimization latency memory'],
+	[/审查|评审|检视|走查|代码质量|\bcode\s*review\b/i, 'code review quality pr commit'],
+	[/架构|方案|系统设计|技术方案|规划|计划|路线图|拆分|蓝图/, 'architect architecture plan planning roadmap blueprint design spec'],
+	[/文档|说明|注释|手册|指南|文章|写作|\breadme\b/i, 'documentation docs readme guide article writing'],
+	[/技能|自动路由|路由|工作流/, 'skill skills routing workflow'],
+	[/智能体|子代理|代理|多代理|\bagent\b/i, 'agent subagent multi-agent workflow'],
+	[/机器学习|深度学习|模型训练|推理|大模型|微调|评测|基准|\brag\b/i, 'machine-learning ml pytorch rag eval evaluation benchmark'],
+	[/幻灯片|演示文稿|课件|胶片|述职|路演|\bpptx?\b/i, 'ppt pptx presentation slides deck keynote ppt-master'],
+	[/芯片|硬件|比特流|烧录|综合|\b(?:fpga|verilog|rtl)\b/i, 'fpga verilog rtl chip hardware bitstream'],
+	[/调研|研究|深度分析|调查|竞品/, 'research investigation analysis deep-research'],
+	[/网络|代理|超时|证书|\b(?:dns|tls|http)\b/i, 'network troubleshoot proxy tls dns'],
 	[/记忆|上下文/, 'memory context'],
 	[/视频|动画|剪辑/, 'video animation'],
 ];
@@ -344,8 +360,12 @@ const CJK_SKILL_ROUTING_GLOSSARY: readonly [RegExp, string][] = [
 /**
  * Append English equivalents for common CJK engineering terms so cross-lingual
  * queries match English skill names, descriptions, and hashed embeddings.
+ * Pure English queries are returned untouched so English words are not diluted.
  */
 export function expandCjkTermsForSkillRouting(text: string): string {
+	if (!/[\u4e00-\u9fff]/.test(text)) {
+		return text;
+	}
 	const extras: string[] = [];
 	for (const [pattern, keywords] of CJK_SKILL_ROUTING_GLOSSARY) {
 		if (pattern.test(text)) {

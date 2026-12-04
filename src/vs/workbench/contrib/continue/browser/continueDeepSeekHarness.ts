@@ -220,11 +220,20 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 		// Prepare conversation messages
 		const messages: IChatMessage[] = [];
 
-		// Modular System Prompt assembly (DeepSeek Harness style)
-		const systemPrompt = this._assembleSystemPrompt(cwd, memory);
+		// Modular System Prompt assembly (DeepSeek Harness style) + Mobius auto-routed skills & agents
+		const systemParts: string[] = [this._assembleSystemPrompt(cwd, memory)];
+		if (context.routingContext?.activeAgentPrompt) {
+			systemParts.push(context.routingContext.activeAgentPrompt);
+		}
+		if (context.routingContext?.agentsCatalogPrompt) {
+			systemParts.push(context.routingContext.agentsCatalogPrompt);
+		}
+		if (context.routingContext?.skillCatalog) {
+			systemParts.push(context.routingContext.skillCatalog);
+		}
 		messages.push({
 			role: ChatMessageRole.System,
-			content: [{ type: 'text', value: systemPrompt }],
+			content: [{ type: 'text', value: systemParts.join('\n\n') }],
 		});
 
 		// Append existing relevant history (only include complete User+Assistant turn pairs)
@@ -243,10 +252,15 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 			}
 		}
 
-		// Append current user message
+		// Append current user message (with auto-activated skill contexts if any)
+		const currentUserParts: string[] = [];
+		if (context.routingContext?.skillAttachments?.length) {
+			currentUserParts.push(...context.routingContext.skillAttachments);
+		}
+		currentUserParts.push(request.message);
 		messages.push({
 			role: ChatMessageRole.User,
-			content: [{ type: 'text', value: request.message }],
+			content: [{ type: 'text', value: currentUserParts.join('\n\n') }],
 		});
 
 		let guardIntervention: string | undefined = undefined;

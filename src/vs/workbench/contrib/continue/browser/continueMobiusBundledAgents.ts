@@ -21,7 +21,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { LocalSessionType } from '../../../../sessions/contrib/providers/localChatSessions/browser/localChatSessionsProvider.js';
 import { CONTINUE_EXTENSION_IDENTIFIER, isContinuePhysicalAiIde } from './continueProduct.js';
 
-const MOBIUS_BUNDLED_AGENT_NAMES = ['Chip', 'PPT'] as const;
+const MOBIUS_BUNDLED_AGENT_NAMES = ['Chip', 'PPT', 'Plan'] as const;
 
 const mobiusBundledExtension = {
 	identifier: CONTINUE_EXTENSION_IDENTIFIER,
@@ -35,6 +35,83 @@ function mobiusBundledAgentCandidates(name: typeof MOBIUS_BUNDLED_AGENT_NAMES[nu
 		URI.joinPath(URI.file(appRoot), 'mobius', 'agents', fileName),
 		URI.joinPath(URI.file(appRoot), '..', '..', '..', '..', 'src', 'vs', 'workbench', 'contrib', 'continue', 'mobius', 'agents', fileName),
 	];
+}
+
+function mobiusBundledSkillRootCandidates(appRoot: string | undefined): { readonly sessionsSkills: URI[]; readonly pptMasterSkill: URI[] } {
+	const sessionsSkills: URI[] = [FileAccess.asFileUri('vs/sessions/skills')];
+	const pptMasterSkill: URI[] = [FileAccess.asFileUri('vs/workbench/contrib/continue/mobius/skills/ppt-master/SKILL.md')];
+	if (appRoot) {
+		const appRootUri = URI.file(appRoot);
+		sessionsSkills.push(
+			URI.joinPath(appRootUri, 'out', 'vs', 'sessions', 'skills'),
+			URI.joinPath(appRootUri, '..', '..', '..', '..', 'src', 'vs', 'sessions', 'skills'),
+		);
+		pptMasterSkill.push(
+			URI.joinPath(appRootUri, 'out', 'vs', 'workbench', 'contrib', 'continue', 'mobius', 'skills', 'ppt-master', 'SKILL.md'),
+			URI.joinPath(appRootUri, 'mobius', 'skills', 'ppt-master', 'SKILL.md'),
+		);
+	}
+	return { sessionsSkills, pptMasterSkill };
+}
+
+async function listBundledMobiusSkills(
+	fileService: IFileService,
+	appRoot: string | undefined,
+): Promise<IPromptFileResource[]> {
+	const { sessionsSkills, pptMasterSkill } = mobiusBundledSkillRootCandidates(appRoot);
+	const resources: IPromptFileResource[] = [];
+	const seenUris = new Set<string>();
+
+	for (const pptCandidate of pptMasterSkill) {
+		try {
+			if (await fileService.exists(pptCandidate)) {
+				const key = pptCandidate.toString();
+				if (!seenUris.has(key)) {
+					seenUris.add(key);
+					resources.push({ uri: pptCandidate, name: 'ppt-master' });
+				}
+				break;
+			}
+		} catch {
+			// try next candidate
+		}
+	}
+
+	for (const rootCandidate of sessionsSkills) {
+		let stat;
+		try {
+			stat = await fileService.resolve(rootCandidate);
+		} catch {
+			continue;
+		}
+		if (!stat.children?.length) {
+			continue;
+		}
+		let foundInRoot = false;
+		for (const child of stat.children) {
+			if (!child.isDirectory) {
+				continue;
+			}
+			const skillMd = URI.joinPath(child.resource, 'SKILL.md');
+			try {
+				if (await fileService.exists(skillMd)) {
+					const key = skillMd.toString();
+					if (!seenUris.has(key)) {
+						seenUris.add(key);
+						resources.push({ uri: skillMd });
+					}
+					foundInRoot = true;
+				}
+			} catch {
+				// skip unreadable entry
+			}
+		}
+		if (foundInRoot) {
+			break;
+		}
+	}
+
+	return resources;
 }
 
 async function resolveMobiusBundledAgentUri(
@@ -89,6 +166,19 @@ class ContinueMobiusBundledAgentsContribution extends Disposable implements IWor
 						}
 					}
 					return resources;
+				},
+			},
+		));
+
+		// Register bundled Mobius preset skills (ppt-master + built-in workflow skills)
+		// so both classic workbench and Agents window discover them uniformly.
+		this._register(promptsService.registerPromptFileProvider(
+			mobiusBundledExtension,
+			PromptsType.skill,
+			{
+				providePromptFiles: async (_context, _token: CancellationToken) => {
+					const appRoot = (this.environmentService as IWorkbenchEnvironmentService & { appRoot?: string }).appRoot;
+					return listBundledMobiusSkills(this.fileService, typeof appRoot === 'string' ? appRoot : undefined);
 				},
 			},
 		));

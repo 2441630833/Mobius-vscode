@@ -311,6 +311,42 @@ const LOCAL_AGENT_TOOL_SCHEMAS: readonly ContinueAgentToolSchema[] = [
 			},
 		},
 	},
+	{
+		type: 'function',
+		function: {
+			name: 'use_skill',
+			description:
+				'Load and activate any Mobius preset, ECC, or workspace skill by name (returns the full SKILL.md workflow instructions). Use whenever a skill from <skills> or <skill-reference> helps solve the user request.',
+			parameters: {
+				type: 'object',
+				properties: {
+					skill_name: {
+						type: 'string',
+						description: 'Exact name of the skill to load and activate (e.g. "frontend-design", "security-review", "ppt-master", "systematic-debugging").',
+					},
+				},
+				required: ['skill_name'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'use_agent',
+			description:
+				'Load and activate a Mobius preset or ECC specialist agent profile by name (returns its specialist instructions and checklists). Use to adopt another specialist agent from <available-agents> (or call runSubagent for an isolated subtask).',
+			parameters: {
+				type: 'object',
+				properties: {
+					agent_name: {
+						type: 'string',
+						description: 'Exact name of the preset agent profile to load (e.g. "code-reviewer", "security-reviewer", "architect", "tdd-guide", "e2e-runner").',
+					},
+				},
+				required: ['agent_name'],
+			},
+		},
+	},
 ];
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
@@ -338,6 +374,12 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
 	create_file: 'Create File',
 	get_problems: 'Get Problems',
 	get_errors: 'Get Errors',
+	use_skill: 'Activate Skill',
+	skill: 'Activate Skill',
+	read_skill: 'Activate Skill',
+	ecc_skill: 'Activate ECC Skill',
+	use_agent: 'Activate Agent Profile',
+	runSubagent: 'Run Agent',
 };
 
 export function formatAgentToolDisplayName(toolName: string): string {

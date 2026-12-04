@@ -6,7 +6,16 @@
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { formatEccPreflight, formatRoutingCandidates, formatSelectionEvidence, SelectionEvidenceTracker, selectionEvidenceForTool, shouldShowEccPreflight } from '../../browser/continueSelectionEvidence.js';
+import {
+	formatAutoRoutingCard,
+	formatEccPreflight,
+	formatLiveCapabilityBadge,
+	formatRoutingCandidates,
+	formatSelectionEvidence,
+	SelectionEvidenceTracker,
+	selectionEvidenceForTool,
+	shouldShowEccPreflight,
+} from '../../browser/continueSelectionEvidence.js';
 
 suite('Continue selection evidence', () => {
 	test('shows candidates separately and reports unused capabilities without claiming adoption', () => {
@@ -97,5 +106,62 @@ suite('Continue selection evidence', () => {
 		assert.strictEqual(formatSelectionEvidence({ kind: 'agent-profile', outcome: 'success', name: 'reviewer', path, tool: 'read_file' }), `Agent profile read: reviewer (${path})`);
 		assert.strictEqual(formatSelectionEvidence({ kind: 'agent', outcome: 'success', name: 'reviewer', tool: 'runSubagent' }), 'Agent tool completed: reviewer (runSubagent)');
 		assert.strictEqual(formatSelectionEvidence({ kind: 'agent', outcome: 'failure', name: '', tool: 'runSubagent' }), 'Agent tool failed: not specified (runSubagent)');
+		assert.strictEqual(formatSelectionEvidence({ kind: 'skill', outcome: 'success', name: 'demo', path, tool: 'auto-routed-context' }), `Skill auto-activated: demo (${path})`);
+		assert.strictEqual(formatSelectionEvidence({ kind: 'agent-profile', outcome: 'success', name: 'security-reviewer', path, tool: 'auto-routed-agent' }), `Agent auto-activated: security-reviewer (${path})`);
+	});
+
+	test('recognizes use_skill, skill, use_agent, and *.agent.md tool invocations', () => {
+		const skillEvt = selectionEvidenceForTool('use_skill', { skill_name: 'security-review' }, true, cwd, ecc);
+		assert.strictEqual(skillEvt?.kind, 'skill');
+		assert.strictEqual(skillEvt?.name, 'security-review');
+		assert.strictEqual(skillEvt?.outcome, 'success');
+
+		const aliasEvt = selectionEvidenceForTool('skill', { name: 'frontend-design' }, true, cwd, ecc);
+		assert.strictEqual(aliasEvt?.kind, 'skill');
+		assert.strictEqual(aliasEvt?.name, 'frontend-design');
+
+		const agentEvt = selectionEvidenceForTool('use_agent', { agent_name: 'architect' }, true, cwd, ecc);
+		assert.strictEqual(agentEvt?.kind, 'agent-profile');
+		assert.strictEqual(agentEvt?.name, 'architect');
+
+		const bundledAgentEvt = selectionEvidenceForTool('read_file', { path: 'agents/PPT.agent.md' }, true, cwd, ecc);
+		assert.strictEqual(bundledAgentEvt?.kind, 'agent-profile');
+		assert.strictEqual(bundledAgentEvt?.name, 'PPT');
+	});
+
+	test('formats rich front-end auto-routing card, live badges, and used capabilities summary', () => {
+		const skillUri = URI.joinPath(ecc, 'skills', 'security-review', 'SKILL.md');
+		const agentUri = URI.joinPath(ecc, 'agents', 'security-reviewer.md');
+		const card = formatAutoRoutingCard({
+			stack: ['typescript', 'react'],
+			activeAgent: { name: 'security-reviewer', uri: agentUri, reason: 'security audit', activation: 'auto-activated' },
+			activeSkills: [{ name: 'security-review', uri: skillUri, reason: 'security audit intent', activation: 'auto-activated' }],
+			suggestedSkills: [{ name: 'verification-loop', reason: 'optional' }],
+			candidateAgents: [{ name: 'code-reviewer' }],
+		});
+		assert.ok(card);
+		assert.strictEqual(card.supportThemeIcons, true);
+		assert.ok(card.value.includes('Mobius Auto-Routing'));
+		assert.ok(card.value.includes('`security-reviewer`'));
+		assert.ok(card.value.includes('`security-review`'));
+		assert.ok(card.value.includes('`verification-loop`'));
+		assert.ok(card.value.includes('`code-reviewer`'));
+		assert.ok(card.value.includes('typescript, react'));
+
+		const badge = formatLiveCapabilityBadge({ kind: 'skill', outcome: 'success', name: 'security-review', path: skillUri.fsPath, tool: 'use_skill' });
+		assert.ok(badge.value.includes('`security-review`'));
+		assert.ok(badge.value.includes('$(book)'));
+
+		const tracker = new SelectionEvidenceTracker();
+		assert.strictEqual(tracker.formatCapabilitiesUsedSummary(), undefined);
+		tracker.add({ kind: 'agent-profile', outcome: 'success', name: 'security-reviewer', path: agentUri.fsPath, tool: 'auto-routed-agent' });
+		tracker.add({ kind: 'skill', outcome: 'success', name: 'security-review', path: skillUri.fsPath, tool: 'auto-routed-context' });
+		tracker.add({ kind: 'agent', outcome: 'success', name: 'code-reviewer', tool: 'runSubagent' });
+		const summary = tracker.formatCapabilitiesUsedSummary();
+		assert.ok(summary);
+		assert.ok(summary.value.includes('Used in this turn'));
+		assert.ok(summary.value.includes('`security-reviewer`'));
+		assert.ok(summary.value.includes('`security-review`'));
+		assert.ok(summary.value.includes('`code-reviewer`'));
 	});
 });

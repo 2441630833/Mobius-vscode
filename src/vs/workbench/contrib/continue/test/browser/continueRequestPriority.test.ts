@@ -14,7 +14,7 @@ suite('Continue current request priority', () => {
 	});
 	test('CURRENT_REQUEST_PRIORITY explicitly instructs response based primarily on user request', () => {
 		assert.ok(CURRENT_REQUEST_PRIORITY.includes('Base your response primarily on the user request'));
-		assert.ok(CURRENT_REQUEST_PRIORITY.includes('never on automatically routed skills'));
+		assert.ok(CURRENT_REQUEST_PRIORITY.includes('never replacing it with example tasks from automatically routed skills'));
 	});
 	test('buildChatMessages includes eccAdvisory in user message before user prompt', () => {
 		const prompt = 'Fix button color';

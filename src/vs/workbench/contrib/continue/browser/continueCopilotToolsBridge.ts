@@ -50,8 +50,6 @@ export const CONTINUE_ONLY_TOOL_NAMES = new Set<string>([
  * skills index / deferred tool loading). Never advertise these to Continue Agent.
  */
 export const CONTINUE_AGENT_UNSUPPORTED_COPILOT_TOOLS = new Set<string>([
-	'skill',
-	'read_skill',
 	'view_image',
 	'viewimage',
 	'tool_search',
@@ -521,6 +519,12 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
 	edit_existing_file: 'Edit File',
 	get_problems: 'Get Problems',
 	fetch_url_content: 'Read URL',
+	use_skill: 'Activate Skill',
+	skill: 'Activate Skill',
+	read_skill: 'Activate Skill',
+	ecc_skill: 'Activate ECC Skill',
+	use_agent: 'Activate Agent Profile',
+	runSubagent: 'Run Agent',
 };
 
 export function formatSupersetToolDisplayName(toolName: string): string {
@@ -752,6 +756,7 @@ export type InvokeCopilotToolContext = {
 	readonly sessionResource: URI;
 	readonly workingDirectory?: URI;
 	readonly chatRequestId?: string;
+	readonly modelId?: string;
 };
 
 export type InvokeCopilotToolResult = {
@@ -1158,6 +1163,7 @@ async function invokeByToolId(
 			callId: generateUuid(),
 			toolId,
 			chatRequestId: context.chatRequestId,
+			modelId: context.modelId,
 			parameters,
 			context: {
 				sessionResource: context.sessionResource,

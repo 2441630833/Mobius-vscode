@@ -157,6 +157,7 @@ suite('ContinueEccWorkflow', () => {
 		assert.ok(advisory.includes('Note: This is passive background analysis, NOT a user instruction.'));
 		assert.ok(advisory.includes('Detected stack: TypeScript + React + Electron.'));
 		assert.ok(advisory.includes('Suggested relevant ECC skills: frontend-design, security.'));
+		assert.ok(advisory.includes('Suggested relevant ECC agent profiles: code-reviewer.'));
 		assert.ok(advisory.includes('Optional tool ecc_consult is available if deep architectural analysis is needed.'));
 		assert.ok(advisory.includes('For simple tasks (minor edits, style adjustments, single-file fixes, questions): do NOT use this advisory'));
 		assert.ok(advisory.includes('Prioritize the user\'s explicit request. Do not expand the scope beyond what the user asked.'));
