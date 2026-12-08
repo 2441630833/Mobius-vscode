@@ -25,6 +25,7 @@ import { KeyCode } from '../../../../../../base/common/keyCodes.js';
 import { Lazy } from '../../../../../../base/common/lazy.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
+import { revive } from '../../../../../../base/common/marshalling.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { mixin } from '../../../../../../base/common/objects.js';
@@ -82,7 +83,7 @@ import { AccessibilityCommandId } from '../../../../accessibility/common/accessi
 import { getSimpleCodeEditorWidgetOptions, getSimpleEditorOptions, setupSimpleEditorSelectionStyling } from '../../../../codeEditor/browser/simpleEditorOptions.js';
 import { IChatViewTitleActionContext } from '../../../common/actions/chatActions.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
-import { ChatRequestVariableSet, getImageAttachmentLimit, IChatRequestVariableEntry, isBrowserViewVariableEntry, isElementVariableEntry, isExplicitFileOrImageVariableEntry, isImageVariableEntry, isNotebookOutputVariableEntry, isPasteVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isSCMHistoryItemChangeRangeVariableEntry, isSCMHistoryItemChangeVariableEntry, isSCMHistoryItemVariableEntry, isStringVariableEntry, OmittedState } from '../../../common/attachments/chatVariableEntries.js';
+import { ChatRequestVariableSet, getImageAttachmentLimit, IChatRequestVariableEntry, isBrowserViewVariableEntry, isElementVariableEntry, isExplicitFileOrImageVariableEntry, isImageVariableEntry, isImplicitVariableEntry, isNotebookOutputVariableEntry, isPasteVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isSCMHistoryItemChangeRangeVariableEntry, isSCMHistoryItemChangeVariableEntry, isSCMHistoryItemVariableEntry, isStringImplicitContextValue, isStringVariableEntry, OmittedState } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatMode, getModeNameForTelemetry, IChatMode, IChatModes, IChatModeService } from '../../../common/chatModes.js';
 import { IChatFollowup, IChatPlanReview, IChatQuestionCarousel, IChatToolInvocation } from '../../../common/chatService/chatService.js';
 import { IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, IChatSessionsService, isAgentHostTarget, isIChatSessionFileChange2, localChatSessionType, SessionType } from '../../../common/chatSessionsService.js';
@@ -215,9 +216,42 @@ export interface IChatWidgetLocationInfo {
 const emptyInputState = observableMemento<IChatModelInputState | undefined>({
 	defaultValue: undefined,
 	key: 'chat.untitledInputState',
-	toStorage: JSON.stringify,
+	toStorage(value) {
+		if (!value) {
+			return JSON.stringify(value);
+		}
+		const persistableAttachments = (value.attachments ?? [])
+			.filter(attachment => {
+				if (isStringVariableEntry(attachment)) {
+					return false;
+				}
+				if (isImplicitVariableEntry(attachment) && isStringImplicitContextValue(attachment.value)) {
+					return false;
+				}
+				return true;
+			})
+			.map(IChatRequestVariableEntry.toExport);
+		return JSON.stringify({
+			...value,
+			attachments: persistableAttachments,
+		});
+	},
 	fromStorage(value) {
-		const obj = JSON.parse(value) as IChatModelInputState;
+		if (!value) {
+			return undefined;
+		}
+		let obj: IChatModelInputState | undefined;
+		try {
+			obj = revive(JSON.parse(value)) as IChatModelInputState | undefined;
+		} catch {
+			return undefined;
+		}
+		if (!obj || typeof obj !== 'object') {
+			return undefined;
+		}
+		if (Array.isArray(obj.attachments)) {
+			obj.attachments = obj.attachments.map(IChatRequestVariableEntry.fromExport);
+		}
 		if (obj.selectedModel && !obj.selectedModel.metadata.isDefaultForLocation) {
 			// Migrate old `isDefault` to `isDefaultForLocation`
 			type OldILanguageModelChatMetadata = ILanguageModelChatMetadata & { isDefault?: boolean };
@@ -1224,7 +1258,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		// model the previous session was holding right before we swap it out.
 		logChangesToStateModel(this._inputModel, `setInputModel for ${forSessionResource.toString()} (chatSessionIsEmpty=${chatSessionIsEmpty}, outgoing._inputModel=${this._inputModel ? 'present' : 'undefined'})`, model.state.get(), this._inputModel?.state.get(), this.logService);
 		// Flush current state to the outgoing model before switching,
-		// so it preserves the latest permission level and other picker state.
+		// so it preserves the latest draft text, permission level, and other picker state.
+		this._syncTextDebounced.cancel();
 		if (this._inputModel) {
 			logChangesToStateModel(this._inputModel, `[FLUSH-PRE] setInputModel pre-flush boundInputModelSession=${this._inputModelSessionResource?.toString()} widgetSession=${this._currentSessionKey} incoming=${forSessionResource.toString()}`, undefined, this._inputModel.state.get(), this.logService);
 			this._syncInputStateToModel();
@@ -1240,27 +1275,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.selectedToolsModel.resetSessionEnablementState();
 		this._chatSessionIsEmpty = chatSessionIsEmpty;
 
-		if (chatSessionIsEmpty) {
-			logChangesToStateModel(this._inputModel, `(1) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
-			this._setEmptyModelState();
-
-			// The default mode setting may be registered asynchronously by TAS,
-			// and custom modes (like Plan) load asynchronously from prompt files.
-			// Re-apply when either becomes available.
-			this._modelSyncDisposables.add(this.configurationService.onDidChangeConfiguration(e => {
-				if (this._chatSessionIsEmpty && e.affectsConfiguration(ChatConfiguration.DefaultNewSessionMode)) {
-					logChangesToStateModel(this._inputModel, `(2) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
-					this._setEmptyModelState();
-				}
-			}));
-			this._modelSyncDisposables.add(this._currentChatModesObservable.get().onDidChange(() => {
-				if (this._chatSessionIsEmpty) {
-					logChangesToStateModel(this._inputModel, `(3) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
-					this._setEmptyModelState();
-				}
-			}));
-		}
-
 		// [AUTORUN-REG] Log the moment the model->view autorun is registered, so we can see
 		// whether widget.viewModel still points at the OUTGOING session at registration time
 		// (which would cause the very first run to be flagged stale and skipped).
@@ -1268,7 +1282,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		const isStaleAtRegistration = !!widgetViewModelSession && !isEqual(widgetViewModelSession, forSessionResource);
 		logChangesToStateModel(this._inputModel, `[AUTORUN-REG] registering model->view autorun for ${forSessionResource.toString()}, widgetSession=${this._currentSessionKey}, widgetViewModelSession=${widgetViewModelSession?.toString()}, isStaleAtRegistration=${isStaleAtRegistration}, model.state.selectedModel=${model.state.get()?.selectedModel?.identifier}, _currentLanguageModel=${this._currentLanguageModel.get()?.identifier}`, undefined, undefined, this.logService);
 
-		// Observe changes from model and sync to view
+		// Observe changes from model and sync to view BEFORE applying empty-model defaults.
+		// Restoring the incoming model's state (or cached `_emptyInputState` for a fresh
+		// empty session) first prevents `_setEmptyModelState()` from capturing the outgoing
+		// session's empty editor value and clobbering a cached new-chat draft.
 		this._modelSyncDisposables.add(autorun(reader => {
 			let state = model.state.read(reader);
 			let message = `syncing from model for ${forSessionResource.toString()} in ${this._currentSessionKey}`;
@@ -1299,6 +1316,27 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			}
 			this._syncFromModel(state, forSessionResource);
 		}));
+
+		if (chatSessionIsEmpty) {
+			logChangesToStateModel(this._inputModel, `(1) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
+			this._setEmptyModelState();
+
+			// The default mode setting may be registered asynchronously by TAS,
+			// and custom modes (like Plan) load asynchronously from prompt files.
+			// Re-apply when either becomes available.
+			this._modelSyncDisposables.add(this.configurationService.onDidChangeConfiguration(e => {
+				if (this._chatSessionIsEmpty && e.affectsConfiguration(ChatConfiguration.DefaultNewSessionMode)) {
+					logChangesToStateModel(this._inputModel, `(2) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
+					this._setEmptyModelState();
+				}
+			}));
+			this._modelSyncDisposables.add(this._currentChatModesObservable.get().onDidChange(() => {
+				if (this._chatSessionIsEmpty) {
+					logChangesToStateModel(this._inputModel, `(3) setting empty model state for ${forSessionResource.toString()}`, undefined, undefined, this.logService);
+					this._setEmptyModelState();
+				}
+			}));
+		}
 	}
 
 	private _setEmptyModelState() {
@@ -1404,9 +1442,15 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 			// Sync input text
 			if (this._inputEditor) {
-				this._inputEditor.setValue(state?.inputText || '');
+				const nextText = state?.inputText || '';
+				this._inputEditor.setValue(nextText);
 				if (state?.selections.length) {
 					this._inputEditor.setSelections(state.selections);
+				} else if (nextText) {
+					const textModel = this._inputEditor.getModel();
+					if (textModel) {
+						this._inputEditor.setPosition(getLastPosition(textModel));
+					}
 				}
 			}
 
@@ -1445,8 +1489,19 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			return;
 		}
 
+		this._syncTextDebounced.cancel();
 		this._isSyncingToOrFromInputModel = true;
 		const state = this.getCurrentInputState();
+		if (!this._inputEditor) {
+			// Editor is not rendered yet; preserve any existing draft text/selections
+			// so early picker/mode initialization cannot clobber a cached draft.
+			const fallback = this._inputModel?.state.get()
+				?? (this._chatSessionIsEmpty ? this._emptyInputState.read(undefined) : undefined);
+			if (fallback) {
+				state.inputText = fallback.inputText;
+				state.selections = fallback.selections;
+			}
+		}
 		if (this._chatSessionIsEmpty) {
 			this._emptyInputState.set(state, undefined);
 		}
@@ -2842,7 +2897,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this._updateInputContentContextKeys();
 
 			// Debounced sync to model for text changes
-			this._syncTextDebounced.schedule();
+			if (!this._isSyncingToOrFromInputModel) {
+				this._syncTextDebounced.schedule();
+			}
 		}));
 		this._register(this._inputEditor.onDidContentSizeChange(e => {
 			if (e.contentHeightChanged) {
@@ -2861,6 +2918,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this._register(this._inputEditor.onDidBlurEditorText(() => {
 			this.inputEditorHasFocus.set(false);
 			inputContainer.classList.toggle('focused', false);
+
+			if (this._syncTextDebounced.isScheduled()) {
+				this.flushInputStateToModel();
+			}
 
 			this._onDidBlur.fire();
 		}));
@@ -4376,6 +4437,13 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 		this._forceVisibleScrollbarUntilAccept = false;
 		this.updateInputEditorScrollbarOptions();
+	}
+
+	override dispose(): void {
+		if (this._inputModel && this._inputEditor?.getModel()) {
+			this.flushInputStateToModel();
+		}
+		super.dispose();
 	}
 }
 

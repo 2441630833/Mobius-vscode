@@ -1015,6 +1015,10 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private async showModel(token: CancellationToken, modelRef?: IChatModelReference | undefined, startNewSession = true, ignoreTransferredSession = false): Promise<IChatModel | undefined> {
 		const oldModelResource = this.modelRef.value?.object.sessionResource;
+		// Flush any unsent/debounced draft text into the outgoing model and
+		// empty-session cache before releasing `modelRef` (which triggers
+		// `willDisposeModel` persistence).
+		this._widget?.inputPart.flushInputStateToModel();
 		this.modelRef.value = undefined;
 
 		let ref: IChatModelReference | undefined;

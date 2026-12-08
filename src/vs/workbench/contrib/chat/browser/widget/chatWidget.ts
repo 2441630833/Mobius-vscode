@@ -3009,7 +3009,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	saveState(): void {
-		// no-op
+		this.inputPart?.flushInputStateToModel();
 	}
 
 	getViewState(): IChatModelInputState | undefined {

@@ -163,6 +163,8 @@ export class ChatView extends AbstractChatView {
 
 	override dispose(): void {
 		this._loadCts.value?.cancel();
+		// Flush any unsent/debounced draft before super.dispose() releases _modelRef.
+		this._widget.inputPart.flushInputStateToModel();
 		super.dispose();
 	}
 

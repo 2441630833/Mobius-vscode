@@ -6,10 +6,12 @@
 import './media/chatInput.css';
 import './media/chatInputMobile.css';
 import * as dom from '../../../../base/browser/dom.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { revive } from '../../../../base/common/marshalling.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { CodeEditorWidget, ICodeEditorWidgetOptions } from '../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
@@ -156,10 +158,11 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 	private readonly _fallbackModePickerModel: ModePickerModel;
 
 	// Input state
-	private _draftState: IDraftState | undefined = {
-		inputText: '',
-		attachments: [],
-	};
+	private _draftState: IDraftState | undefined;
+	private _rendered = false;
+	private _restoringState = false;
+	private _activeDraftStorageKey: string | undefined;
+	private readonly _saveDraftDebounced: RunOnceScheduler;
 
 	// Input history
 	private readonly _history: ChatHistoryNavigator;
@@ -174,6 +177,7 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 			canSendRequest: IObservable<boolean>;
 			loading: IObservable<boolean>;
 			historyKey?: IObservable<string | undefined>;
+			draftStorageKey?: string | IObservable<string | undefined>;
 			minEditorHeight?: number;
 			placeholder?: string;
 			renderSessionTypePickerInControls?: boolean;
@@ -212,10 +216,16 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 		// avoids a class-mismatch when the user resizes across the
 		// phone breakpoint after the chat input mounted.
 		this.sessionTypePicker = this._register(this.instantiationService.createInstance(MobileSessionTypePicker, this.options.session));
+		this._saveDraftDebounced = this._register(new RunOnceScheduler(() => this.saveState(), 150));
+		this._register(this.storageService.onWillSaveState(() => this.saveState()));
 		this._register(this._contextAttachments.onDidChangeContext(() => {
-			this._updateDraftState();
+			if (!this._restoringState) {
+				this._updateDraftState();
+			}
 			this._updateSendButtonState();
-			this.focus();
+			if (!this._restoringState) {
+				this.focus();
+			}
 		}));
 		this._register(autorun(reader => {
 			this.options.canSendRequest.read(reader);
@@ -300,8 +310,24 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 			},
 		}));
 
-		// Restore draft input state from storage
-		this._restoreState();
+		// Restore draft input state from storage and keep draft key in sync
+		this._rendered = true;
+		const draftKeyOption = this.options.draftStorageKey;
+		if (draftKeyOption && typeof draftKeyOption !== 'string') {
+			let initialized = false;
+			this._register(autorun(reader => {
+				const nextKey = draftKeyOption.read(reader);
+				if (initialized && this._activeDraftStorageKey !== nextKey) {
+					this.saveState(this._activeDraftStorageKey);
+				}
+				initialized = true;
+				this._activeDraftStorageKey = nextKey;
+				this._restoreState();
+			}));
+		} else {
+			this._activeDraftStorageKey = draftKeyOption ?? STORAGE_KEY_DRAFT_STATE;
+			this._restoreState();
+		}
 
 		// Layout editor after the input slot fade-in animation completes
 		this._register(dom.addDisposableListener(chatInputContainer, 'animationend', () => {
@@ -406,7 +432,10 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 		}));
 
 		this._register(this._editor.onDidFocusEditorWidget(() => this._onDidFocus.fire()));
-		this._register(this._editor.onDidBlurEditorWidget(() => this._onDidBlur.fire()));
+		this._register(this._editor.onDidBlurEditorWidget(() => {
+			this._onDidBlur.fire();
+			this.saveState();
+		}));
 
 		this._register(this._editor.onKeyDown(e => {
 			if (e.keyCode === KeyCode.Enter && !e.shiftKey && !e.ctrlKey && !e.altKey) {
@@ -473,7 +502,9 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 		));
 
 		this._register(this._editor.onDidChangeModelContent(() => {
-			this._updateDraftState();
+			if (!this._restoringState && !this._sending) {
+				this._updateDraftState();
+			}
 			this._updateSendButtonState();
 		}));
 	}
@@ -576,6 +607,7 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 			inputText: this._editor?.getModel()?.getValue() ?? '',
 			attachments: [...this._contextAttachments.attachments],
 		};
+		this._saveDraftDebounced.schedule();
 	}
 
 	private _toHistoryEntry(draft: IDraftState): IChatModelInputState {
@@ -650,16 +682,24 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 
 		try {
 			await this.options.sendRequest({ query: request, attachments: attachedContext, background });
-			this._contextAttachments.clear();
-			this._editor.getModel()?.setValue('');
+			if (!this._store.isDisposed) {
+				this._contextAttachments.clear();
+				this._editor.getModel()?.setValue('');
+			}
 		} catch (e) {
 			this.logService.error('Failed to send request:', e);
+			if (!this._store.isDisposed) {
+				this._updateDraftState();
+				this.saveState();
+			}
 		}
 
 		this._sending = false;
-		this._editor.updateOptions({ readOnly: false });
-		this._updateSendButtonState();
-		this._updateInputLoadingState();
+		if (!this._store.isDisposed) {
+			this._editor.updateOptions({ readOnly: false });
+			this._updateSendButtonState();
+			this._updateInputLoadingState();
+		}
 	}
 
 	private _updateSendButtonState(): void {
@@ -672,40 +712,101 @@ export class NewChatInputWidget extends Disposable implements IHistoryNavigation
 	}
 
 	private _restoreState(): void {
-		const draft = this._getDraftState();
-		if (draft) {
-			this._editor?.getModel()?.setValue(draft.inputText);
-			if (draft.attachments?.length) {
-				this._contextAttachments.setAttachments(draft.attachments.map(IChatRequestVariableEntry.fromExport));
+		this._saveDraftDebounced.cancel();
+		const draft = this._getDraftState(this._activeDraftStorageKey);
+		this._restoringState = true;
+		try {
+			const inputText = draft?.inputText ?? '';
+			const textModel = this._editor?.getModel();
+			if (textModel) {
+				textModel.setValue(inputText);
+				if (inputText) {
+					const lastLine = textModel.getLineCount();
+					this._editor.setPosition({ lineNumber: lastLine, column: textModel.getLineMaxColumn(lastLine) });
+				}
 			}
+			if (draft?.attachments?.length) {
+				const revivedAttachments: IChatRequestVariableEntry[] = [];
+				for (const rawAttachment of draft.attachments) {
+					try {
+						revivedAttachments.push(IChatRequestVariableEntry.fromExport(rawAttachment));
+					} catch {
+						// ignore malformed persisted attachment
+					}
+				}
+				this._contextAttachments.setAttachments(revivedAttachments);
+			} else {
+				this._contextAttachments.clear();
+			}
+			this._draftState = {
+				inputText,
+				attachments: [...this._contextAttachments.attachments],
+			};
+		} finally {
+			this._restoringState = false;
 		}
+		this._updateSendButtonState();
 	}
 
-	private _getDraftState(): IDraftState | undefined {
-		const raw = this.storageService.get(STORAGE_KEY_DRAFT_STATE, StorageScope.WORKSPACE);
+	private _getDraftState(storageKey: string | undefined): IDraftState | undefined {
+		if (!storageKey) {
+			return undefined;
+		}
+		const raw = this.storageService.get(storageKey, StorageScope.WORKSPACE);
 		if (!raw) {
 			return undefined;
 		}
 		try {
-			return JSON.parse(raw);
+			const parsed = revive(JSON.parse(raw)) as IDraftState | undefined;
+			if (!parsed || typeof parsed !== 'object') {
+				return undefined;
+			}
+			return parsed;
 		} catch {
 			return undefined;
 		}
 	}
 
 	private _clearDraftState(): void {
+		this._saveDraftDebounced.cancel();
 		this._draftState = { inputText: '', attachments: [] };
-		this.storageService.store(STORAGE_KEY_DRAFT_STATE, JSON.stringify(this._draftState), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		if (this._activeDraftStorageKey) {
+			this.storageService.remove(this._activeDraftStorageKey, StorageScope.WORKSPACE);
+		}
 	}
 
-	saveState(): void {
-		if (this._draftState) {
-			const state = {
-				...this._draftState,
-				attachments: this._draftState.attachments.map(IChatRequestVariableEntry.toExport),
-			};
-			this.storageService.store(STORAGE_KEY_DRAFT_STATE, JSON.stringify(state), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	saveState(storageKeyOverride?: string): void {
+		this._saveDraftDebounced.cancel();
+		if (!this._rendered || !this._draftState) {
+			return;
 		}
+		const storageKey = storageKeyOverride ?? this._activeDraftStorageKey;
+		if (!storageKey) {
+			return;
+		}
+		if (!this._draftState.inputText && this._draftState.attachments.length === 0) {
+			this.storageService.remove(storageKey, StorageScope.WORKSPACE);
+			return;
+		}
+		const state = {
+			...this._draftState,
+			attachments: this._draftState.attachments.map(IChatRequestVariableEntry.toExport),
+		};
+		this.storageService.store(storageKey, JSON.stringify(state), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	}
+
+	override dispose(): void {
+		if (this._rendered && !this._sending) {
+			const textModel = this._editor?.getModel();
+			if (textModel && !textModel.isDisposed()) {
+				this._draftState = {
+					inputText: textModel.getValue(),
+					attachments: [...this._contextAttachments.attachments],
+				};
+			}
+			this.saveState();
+		}
+		super.dispose();
 	}
 
 	layout(_height: number, _width: number): void {

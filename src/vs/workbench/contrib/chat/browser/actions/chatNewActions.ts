@@ -324,7 +324,12 @@ async function runNewChatAction(
 	// Create a new session, preserving the session type (or using the specified one)
 	await clearChatSessionPreservingType(widget, viewsService, sessionType, configurationService, chatSessionsService);
 
-	widget.attachmentModel.clear(true);
+	// Preserve attachments restored from a cached new-chat draft unless the caller
+	// is explicitly supplying a replacement prompt or no draft was restored.
+	const hasRestoredDraft = widget.inputEditor.getValue().trim().length > 0 || widget.attachmentModel.attachments.length > 0;
+	if (!hasRestoredDraft || executeCommandContext?.inputValue) {
+		widget.attachmentModel.clear(true);
+	}
 	widget.focusInput();
 
 	accessibilityService.alert(localize('newChat', "New chat"));

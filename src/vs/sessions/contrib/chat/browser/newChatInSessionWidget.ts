@@ -73,6 +73,11 @@ export class NewChatInSessionWidget extends Disposable {
 		});
 
 		const loading = derived(_reader => false);
+		const draftStorageKey = derived(reader => {
+			const activeSession = this._session.read(reader);
+			const activeChat = activeSession?.activeChat.read(reader);
+			return activeChat ? `sessions.draftState.chat:${activeChat.resource.toString()}` : undefined;
+		});
 
 		this._newChatInput = this._register(this.instantiationService.createInstance(NewChatInputWidget, {
 			session: this._session,
@@ -81,6 +86,7 @@ export class NewChatInSessionWidget extends Disposable {
 			canSendRequest,
 			loading,
 			historyKey: constObservable(undefined), // no persisted history for the new-chat-in-session view
+			draftStorageKey,
 			minEditorHeight: 64,
 			placeholder: localize('newChatInSessionPlaceholder', 'Ask a follow-up question or start a new topic within this session...'),
 		}));
