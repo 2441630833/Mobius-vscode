@@ -142,10 +142,9 @@
 
 .interactive-session .chat-markdown-part blockquote:has(.codicon-sparkle) a code,
 .interactive-session .chat-markdown-part blockquote:has(.codicon-layers) a code {
-	padding: 1px 5px;
-	border-radius: 4px;
-	background: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
-	color: var(--vscode-textLink-foreground, #3794ff);
+	padding: 0;
+	background: transparent;
+	color: inherit;
 }
 
 
