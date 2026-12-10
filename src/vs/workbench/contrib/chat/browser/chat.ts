@@ -360,6 +360,7 @@ export interface IChatWidget {
 	readonly inputEditor: ICodeEditor;
 	readonly supportsFileReferences: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
+	readonly shouldExpandDirectoryImages?: boolean;
 	readonly parsedInput: IParsedChatRequest;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;

@@ -703,7 +703,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			}));
 		}
 
-		this._attachmentModel = this._register(this.instantiationService.createInstance(ChatAttachmentModel));
+		this._attachmentModel = this._register(this.instantiationService.createInstance(ChatAttachmentModel, () => this._widget?.shouldExpandDirectoryImages !== false));
 		this._register(this._attachmentModel.onDidChange(() => this._syncInputStateToModel()));
 		// Capture model-configuration changes into the draft input state immediately,
 		// mirroring how a model selection is synced in `setCurrentLanguageModel`. Without

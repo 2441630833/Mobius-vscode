@@ -32,6 +32,7 @@ export class ChatAttachmentModel extends Disposable {
 	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
+		private readonly shouldExpandDirectoryImages: () => boolean,
 		@IFileService private readonly fileService: IFileService,
 		@ISharedWebContentExtractorService private readonly webContentExtractorService: ISharedWebContentExtractorService,
 		@IChatAttachmentResolveService private readonly chatAttachmentResolveService: IChatAttachmentResolveService,
@@ -156,7 +157,7 @@ export class ChatAttachmentModel extends Disposable {
 	private _maybeResolveDirectoryImageCount(attachment: IChatRequestVariableEntry): void {
 		// Resolve the folder's image count asynchronously so the UI can warn when
 		// it exceeds the model's per-request image limit. Skip if already resolved.
-		if (attachment.kind !== 'directory' || typeof attachment.imageCount === 'number' || !URI.isUri(attachment.value)) {
+		if (attachment.kind !== 'directory' || typeof attachment.imageCount === 'number' || !URI.isUri(attachment.value) || !this.shouldExpandDirectoryImages()) {
 			return;
 		}
 		const uri = attachment.value;

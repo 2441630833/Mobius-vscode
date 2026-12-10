@@ -19,6 +19,7 @@ import {
 	isChatRequestFileEntry,
 	isImageVariableEntry,
 	isNotebookOutputVariableEntry,
+	OmittedState,
 } from '../../chat/common/attachments/chatVariableEntries.js';
 import { coerceImageBuffer } from '../../chat/common/chatImageExtraction.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES } from '../../chat/common/model/chatModel.js';
@@ -132,12 +133,43 @@ export interface ContinueMediaInput {
 	readonly isVideo: boolean;
 }
 
+/** Build the attachment content shared by both Mobius agent harnesses. */
+export async function collectContinueRequestAttachments(
+	request: Pick<IChatAgentRequest, 'variables'>,
+	fileService: IFileService,
+	logService: ILogService,
+): Promise<{ parts: IChatMessagePart[]; unresolved: number }> {
+	const entries = request.variables.variables;
+	const resources = entries.flatMap(entry => {
+		if ((entry.kind !== 'directory' && entry.kind !== 'file') || entry.omittedState === OmittedState.Full
+			|| entry.omittedState === OmittedState.ImageLimitExceeded || isLikelyMediaAttachment(entry)) {
+			return [];
+		}
+		const uri = entryUri(entry);
+		return uri ? [{ type: entry.kind, name: entry.name, path: uri.scheme === 'file' ? uri.fsPath : uri.toString() }] : [];
+	});
+	const media = await collectAgentRequestMediaParts(request, fileService, logService);
+	const instructions: string[] = [];
+	if (resources.length) {
+		instructions.push(`Use the exact paths for the files and folders attached to this message. Resolve references to an attached file or folder from this list before searching the workspace. A folder attachment refers to the directory itself.\n${JSON.stringify(resources)}`);
+	}
+	if (media.parts.length) {
+		instructions.push('The media in this message is the current selection. Use the supplied media directly when asked about an attachment.');
+	}
+	if (media.unresolved) {
+		instructions.push(`${media.unresolved} selected media attachment(s) could not be loaded. Tell the user about the missing media if it is needed and do not search the workspace for replacement images.`);
+	}
+	const parts: IChatMessagePart[] = instructions.length ? [{ type: 'text', value: instructions.join('\n\n') }] : [];
+	parts.push(...media.parts);
+	return { parts, unresolved: media.unresolved };
+}
+
 /**
  * Collect attached images and videos as {@link IChatMessagePart} for direct multimodal
  * delivery to cloud API providers (skips local OCR).
  */
 export async function collectAgentRequestMediaParts(
-	request: IChatAgentRequest,
+	request: Pick<IChatAgentRequest, 'variables'>,
 	fileService: IFileService,
 	logService: ILogService,
 ): Promise<{ parts: IChatMessagePart[]; unresolved: number; imageCount: number; videoCount: number; mediaCount: number }> {
@@ -211,7 +243,7 @@ function toChatImageMimeType(mime: string | undefined): ChatImageMimeType | unde
 }
 
 async function collectAgentRequestMediaItems(
-	request: IChatAgentRequest,
+	request: Pick<IChatAgentRequest, 'variables'>,
 	fileService: IFileService,
 	logService: ILogService,
 ): Promise<{ items: ContinueMediaInput[]; unresolved: number }> {
@@ -274,6 +306,9 @@ async function collectAgentRequestImages(
 }
 
 export function isLikelyImageAttachment(entry: IChatRequestVariableEntry): boolean {
+	if (!isSelectedMediaCandidate(entry)) {
+		return false;
+	}
 	if (isImageVariableEntry(entry)) {
 		return true;
 	}
@@ -284,13 +319,16 @@ export function isLikelyImageAttachment(entry: IChatRequestVariableEntry): boole
 	if (!uri) {
 		return typeof entry.name === 'string' && IMAGE_EXT_RE.test(entry.name);
 	}
-	if (isChatRequestFileEntry(entry) || entry.kind === 'implicit') {
+	if (isChatRequestFileEntry(entry)) {
 		return IMAGE_EXT_RE.test(uri.path) || !!getMediaMime(uri.path)?.startsWith('image/');
 	}
 	return false;
 }
 
 export function isLikelyVideoAttachment(entry: IChatRequestVariableEntry): boolean {
+	if (!isSelectedMediaCandidate(entry)) {
+		return false;
+	}
 	const entryMime = (entry as { mimeType?: unknown }).mimeType;
 	if (typeof entryMime === 'string' && entryMime.toLowerCase().startsWith('video/')) {
 		return true;
@@ -299,7 +337,7 @@ export function isLikelyVideoAttachment(entry: IChatRequestVariableEntry): boole
 	if (!uri) {
 		return typeof entry.name === 'string' && VIDEO_EXT_RE.test(entry.name);
 	}
-	if (isChatRequestFileEntry(entry) || entry.kind === 'implicit') {
+	if (isChatRequestFileEntry(entry)) {
 		return VIDEO_EXT_RE.test(uri.path) || !!getMediaMime(uri.path)?.startsWith('video/');
 	}
 	return false;
@@ -307,6 +345,11 @@ export function isLikelyVideoAttachment(entry: IChatRequestVariableEntry): boole
 
 export function isLikelyMediaAttachment(entry: IChatRequestVariableEntry): boolean {
 	return isLikelyImageAttachment(entry) || isLikelyVideoAttachment(entry);
+}
+
+function isSelectedMediaCandidate(entry: IChatRequestVariableEntry): boolean {
+	return entry.kind !== 'implicit' && entry.kind !== 'directory'
+		&& entry.omittedState !== OmittedState.Full && entry.omittedState !== OmittedState.ImageLimitExceeded;
 }
 
 function entryUri(entry: IChatRequestVariableEntry): URI | undefined {
@@ -329,30 +372,29 @@ async function resolveMediaBytes(
 	logService: ILogService,
 	preferVideo = false,
 ): Promise<{ bytes: Uint8Array; mimeType: string } | undefined> {
-	let bytes = coerceImageBuffer(entry.value);
-
-	if ((!bytes || bytes.byteLength === 0) && entry.value && typeof entry.value === 'object' && '$base64' in (entry.value as object)) {
-		const b64 = (entry.value as { $base64?: unknown }).$base64;
-		if (typeof b64 === 'string' && b64) {
-			try {
-				bytes = decodeBase64(b64).buffer;
-			} catch {
-				bytes = undefined;
-			}
+	const value = entry.value;
+	let bytes: Uint8Array | undefined;
+	if (value instanceof VSBuffer) {
+		bytes = value.buffer;
+	} else if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
+		bytes = coerceImageBuffer(value);
+	} else if (value && typeof value === 'object' && '$base64' in value && typeof value.$base64 === 'string') {
+		try {
+			bytes = decodeBase64(value.$base64).buffer;
+		} catch {
+			// A restored attachment can still be recovered from its exact URI.
 		}
+	} else if (value && typeof value === 'object' && Object.keys(value).every(key => /^\d+$/.test(key))) {
+		bytes = coerceImageBuffer(value);
 	}
 
 	const uri = entryUri(entry);
 	if ((!bytes || bytes.byteLength === 0) && uri) {
-		if (uri.scheme === 'file' || uri.scheme === 'vscode-file' || uri.scheme === 'vscode-userdata') {
-			try {
-				const file = await fileService.readFile(uri);
-				bytes = file.value.buffer;
-			} catch (err) {
-				logService.warn(`[Continue][Media] Could not read media URI ${uri.toString()}: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		} else {
-			logService.warn(`[Continue][Media] Unsupported media URI scheme for ${entry.name}: ${uri.scheme}`);
+		try {
+			const file = await fileService.readFile(uri);
+			bytes = file.value.buffer;
+		} catch (err) {
+			logService.warn(`[Continue][Media] Could not read media URI ${uri.toString()}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 

@@ -190,6 +190,7 @@ type ChatThinkingStyleUsageClassification = {
 };
 
 const supportsAllAttachments: Required<IChatAgentAttachmentCapabilities> = {
+	expandDirectoryImages: true,
 	supportsFileAttachments: true,
 	supportsToolAttachments: true,
 	supportsMCPAttachments: true,
@@ -674,6 +675,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	get attachmentCapabilities(): IChatAgentAttachmentCapabilities {
 		return this._attachmentCapabilities;
+	}
+
+	get shouldExpandDirectoryImages(): boolean {
+		const agent = this._lastSelectedAgent ?? (this._lockedAgent
+			? this.chatAgentService.getAgent(this._lockedAgent.id)
+			: this.chatAgentService.getDefaultAgent(this.location, this.input?.currentModeKind));
+		return (agent?.capabilities?.expandDirectoryImages ?? this.attachmentCapabilities.expandDirectoryImages) !== false;
 	}
 
 	/**
@@ -2658,7 +2666,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		// Expand directory attachments: extract images as binary entries
-		const resolvedImageVariables = await this._resolveDirectoryImageAttachments(requestInputs.attachedContext.asArray());
+		const resolvedImageVariables = this.shouldExpandDirectoryImages
+			? await this._resolveDirectoryImageAttachments(requestInputs.attachedContext.asArray())
+			: [];
 		const submittedSessionResource = this.viewModel.sessionResource;
 
 		// For contributed session types, only collect automatic instructions when

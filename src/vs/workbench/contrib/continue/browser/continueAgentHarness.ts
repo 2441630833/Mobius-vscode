@@ -11,7 +11,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IChatAgentRequest, IChatAgentResult, IChatAgentHistoryEntry } from '../../chat/common/participants/chatAgents.js';
 import { IChatProgress } from '../../chat/common/chatService/chatService.js';
-import { ILanguageModelsService } from '../../chat/common/languageModels.js';
+import { IChatMessagePart, ILanguageModelsService } from '../../chat/common/languageModels.js';
 import { IPromptsService } from '../../chat/common/promptSyntax/service/promptsService.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -61,6 +61,7 @@ export interface IMobiusHarnessTurnContext {
 	readonly token: CancellationToken;
 	readonly modelId: string;
 	readonly cwd?: URI;
+	readonly requestAttachmentParts?: readonly IChatMessagePart[];
 	readonly routingContext?: IMobiusHarnessRoutingContext;
 	readonly services: IMobiusHarnessServices;
 	readonly executeTool: (

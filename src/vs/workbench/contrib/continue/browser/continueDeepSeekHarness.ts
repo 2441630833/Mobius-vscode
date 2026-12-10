@@ -260,7 +260,7 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 		currentUserParts.push(request.message);
 		messages.push({
 			role: ChatMessageRole.User,
-			content: [{ type: 'text', value: currentUserParts.join('\n\n') }],
+			content: [{ type: 'text', value: currentUserParts.join('\n\n') }, ...(context.requestAttachmentParts ?? [])],
 		});
 
 		let guardIntervention: string | undefined = undefined;

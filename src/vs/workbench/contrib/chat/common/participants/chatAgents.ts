@@ -43,6 +43,7 @@ export interface IChatAgentAttachmentCapabilities {
 	supportsToolAttachments?: boolean;
 	supportsMCPAttachments?: boolean;
 	supportsImageAttachments?: boolean;
+	expandDirectoryImages?: boolean;
 	supportsSearchResultAttachments?: boolean;
 	supportsInstructionAttachments?: boolean;
 	supportsSourceControlAttachments?: boolean;

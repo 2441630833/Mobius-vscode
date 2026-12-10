@@ -101,11 +101,7 @@ import {
 	resolveGodogenRootUri,
 } from './continueGodogenWorkflow.js';
 import { acquireIndexingPause } from './continueIndexingPause.js';
-import {
-	collectAgentRequestMediaParts,
-	isLikelyImageAttachment,
-	isLikelyVideoAttachment,
-} from './continueOcrPreprocessor.js';
+import { collectContinueRequestAttachments } from './continueOcrPreprocessor.js';
 import { isWebSearchEnabled } from './continueWebSearch.js';
 import { RunInTerminalTool } from '../../terminalContrib/chatAgentTools/browser/tools/runInTerminalTool.js';
 import { MobiusHarnessRegistry, MOBIUS_HARNESS_ENGINE_SETTING } from './continueAgentHarness.js';
@@ -1050,6 +1046,14 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			}
 		}
 
+		const attachments = await collectContinueRequestAttachments(request, this._fileService, this._logService);
+		if (attachments.unresolved) {
+			progress([{
+				kind: 'warning',
+				content: new MarkdownString(localize('continue.visionUnresolved', "Could not load {0} selected media attachment(s).", attachments.unresolved)),
+			}]);
+		}
+
 		const activeHarness = MobiusHarnessRegistry.getActiveHarness();
 		const requestedDeepSeekHarness = /^\/deepseek(?:\s+|$)/i.test(request.message.trim());
 		if (!isSubagentInvocation && (activeHarness.id === 'deepseek' || requestedDeepSeekHarness)) {
@@ -1067,6 +1071,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 					token,
 					modelId,
 					cwd,
+					requestAttachmentParts: attachments.parts,
 					routingContext: {
 						skillCatalog,
 						skillAttachments,
@@ -1174,38 +1179,6 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 </doc-edit-fast-path>`;
 		}
 
-				let ocrExtract: string | undefined;
-		let visionImageParts: IChatMessagePart[] | undefined;
-		try {
-			const attached = request.variables?.variables ?? [];
-			const maybeImages = attached.filter(v => isLikelyImageAttachment(v));
-			const maybeVideos = attached.filter(v => isLikelyVideoAttachment(v));
-			const maybeMedia = [...maybeImages, ...maybeVideos];
-
-			if (maybeMedia.length) {
-				// Direct multimodal passthrough — send image/video parts straight to the model
-				const collected = await collectAgentRequestMediaParts(
-					request,
-					this._fileService,
-					this._logService,
-				);
-				visionImageParts = collected.parts;
-				if (collected.unresolved > 0 && collected.parts.length === 0) {
-					progress([{
-						kind: 'warning',
-						content: new MarkdownString(
-							localize(
-								'continue.visionUnresolved',
-								"Found image attachment(s) but could not read image bytes.",
-							),
-						),
-					}]);
-				}
-			}
-		} catch (err) {
-			this._logService.warn(`[Continue][Media] collection failed: ${err instanceof Error ? err.message : String(err)}`);
-		}
-
 		// The renderer-side reachability probe (fetch to bing.com) is only a hint:
 		// on Linux it fails behind proxies / firewalls / without NetworkManager even
 		// when the extension host (which performs the real search, proxy-aware) is
@@ -1263,9 +1236,9 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			executeSystemWithRules,
 			skillCatalog,
 			skillAttachments,
-			ocrExtract,
+			undefined,
 			memories,
-			visionImageParts,
+			attachments.parts,
 			todoListIntent,
 			docEditTask,
 			isOnline,
@@ -5036,7 +5009,7 @@ export function buildChatMessages(
 	skillAttachments: readonly string[] = [],
 	ocrExtract?: string,
 	memoriesBlock?: string,
-	visionImageParts?: IChatMessagePart[],
+	requestAttachmentParts?: readonly IChatMessagePart[],
 	todoListIntent = false,
 	docEditTask = false,
 	isOnline = true,
@@ -5115,8 +5088,8 @@ export function buildChatMessages(
 	}
 		userParts.push(currentMessage);
 	const userContent: IChatMessage['content'] = [{ type: 'text', value: userParts.join('\n\n') }];
-	if (visionImageParts?.length) {
-		userContent.push(...visionImageParts);
+	if (requestAttachmentParts?.length) {
+		userContent.push(...requestAttachmentParts);
 	}
 	messages.push({
 		role: ChatMessageRole.User,
@@ -5150,6 +5123,7 @@ function createContinueAgentData(
 		disambiguation: [],
 		capabilities: {
 			supportsImageAttachments: true,
+			expandDirectoryImages: false,
 			supportsFileAttachments: true,
 		},
 	};
