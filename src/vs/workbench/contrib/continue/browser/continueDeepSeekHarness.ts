@@ -24,6 +24,7 @@ import {
 	IMobiusHarnessTurnContext,
 } from './continueAgentHarness.js';
 import { ContinueAgentToolSchema } from './continueAgentToolsBridge.js';
+import { TOOL_AUTHORING_HINT } from './continueToolAuthoring.js';
 import { isFpgaTool } from './continueFpgaTools.js';
 import { isGodotTool, isGameDevProjectUri } from './continueGodotTools.js';
 import { hasChipDesignIntent } from './continueChipDesign.js';
@@ -221,7 +222,7 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 		const messages: IChatMessage[] = [];
 
 		// Modular System Prompt assembly (DeepSeek Harness style) + Mobius auto-routed skills & agents
-		const systemParts: string[] = [this._assembleSystemPrompt(cwd, memory)];
+		const systemParts: string[] = [this._assembleSystemPrompt(cwd, memory), TOOL_AUTHORING_HINT];
 		if (context.routingContext?.activeAgentPrompt) {
 			systemParts.push(context.routingContext.activeAgentPrompt);
 		}

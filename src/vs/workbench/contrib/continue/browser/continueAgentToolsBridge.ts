@@ -155,6 +155,30 @@ const LOCAL_AGENT_TOOL_SCHEMAS: readonly ContinueAgentToolSchema[] = [
 	{
 		type: 'function',
 		function: {
+			name: 'locate_mobius_source',
+			description: 'Find Mobius source and tool implementation paths for inspection with read_file, or public source URLs when a local checkout is unavailable.',
+			parameters: { type: 'object', properties: {}, additionalProperties: false },
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'create_workspace_tool',
+			description: 'Create a reusable Node.js CLI in the trusted project when existing tools lack a capability. Returns its path and test command. Execution is separate via run_in_terminal.',
+			parameters: {
+				type: 'object',
+				properties: {
+					name: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$' },
+					contents: { type: 'string', description: 'Complete UTF-8 Node.js ES module with CLI argument handling.' },
+				},
+				required: ['name', 'contents'],
+				additionalProperties: false,
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
 			name: 'read_file',
 			description:
 				'Read a file from the workspace. Prefer relative paths from the workspace root (e.g. src/index.html). Returns file contents.',

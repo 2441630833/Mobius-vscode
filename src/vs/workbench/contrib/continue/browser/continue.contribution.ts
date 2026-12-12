@@ -23,7 +23,8 @@ import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IChatEntitlementService, ChatEntitlementContextKeys } from '../../../services/chat/common/chatEntitlementService.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { MOBIUS_SOURCE_ROOT } from './continueToolAuthoring.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../chat/common/constants.js';
@@ -174,6 +175,12 @@ if (isContinuePhysicalAiIde()) {
 		title: 'Mobius Pluggable Agent Harness',
 		type: 'object',
 		properties: {
+			[MOBIUS_SOURCE_ROOT]: {
+				type: 'string',
+				default: '',
+				scope: ConfigurationScope.MACHINE,
+				description: localize('mobius.sourceRoot', "Absolute path to a local Mobius or Mobius-vscode source checkout for agent inspection."),
+			},
 			[MOBIUS_HARNESS_ENGINE_SETTING]: {
 				type: 'string',
 				enum: ['continue', 'deepseek'],

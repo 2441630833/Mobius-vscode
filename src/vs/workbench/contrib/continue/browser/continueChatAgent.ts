@@ -16,6 +16,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/common/markers.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { locateMobiusSource, MOBIUS_SOURCE_ROOT, TOOL_AUTHORING_HINT, workspaceToolPath } from './continueToolAuthoring.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { localize } from '../../../../nls.js';
@@ -231,6 +233,7 @@ const PATCH_EDIT_TOOLS = new Set([
 ]);
 
 const WRITE_SUCCESS_TOOLS = new Set([
+	'create_workspace_tool',
 	'write_file',
 	'create_new_file',
 	'create_file',
@@ -685,6 +688,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 		private readonly _storageService: IStorageService,
 		private readonly _dialogService: IDialogService,
 		private readonly _chatService: IChatService,
+		private readonly _workspaceTrust: IWorkspaceTrustManagementService,
 	) {
 		super();
 		this._skillEmbeddingIndex = new ContinueSkillEmbeddingIndex(
@@ -1124,7 +1128,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			? loadContinueAgentRules(this._commandService, request.message, this._logService)
 			: Promise.resolve(undefined);
 
-		let agentSystem = AGENT_EXECUTE_SYSTEM;
+		let agentSystem = AGENT_EXECUTE_SYSTEM + '\n\n' + TOOL_AUTHORING_HINT;
 		if (isAgentMode && !isSubagentInvocation) {
 			agentSystem += '\n\nWhen you choose to use an additional skill or delegate to a subagent, briefly tell the user your practical reason in ordinary language. State only what you actually intend or did; do not claim a suggestion was used without loading it or a subagent was run without a tool call. Do not reveal private chain-of-thought.';
 		}
@@ -3071,6 +3075,23 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 	): Promise<{ ok: boolean; text: string; editUri?: URI; editKind?: 'create' | 'edit'; checkpointWarning?: string; checkpointProtected?: boolean; resolvedPath?: string }> {
 		try {
 			const params = normalizeToolArguments(call.parameters);
+			if (call.name === 'locate_mobius_source') {
+				const root = this._configurationService.getValue<string>(MOBIUS_SOURCE_ROOT)?.trim() ?? '';
+				const folders = this._workspaceService.getWorkspace().folders.map(folder => folder.uri);
+				const text = await locateMobiusSource(this._fileService, root, folders, this._getAppRoot());
+				return { ok: true, text };
+			}
+			if (call.name === 'create_workspace_tool') {
+				if (!cwd || !this._workspaceService.getWorkspaceFolder(cwd) || !this._workspaceTrust.isWorkspaceTrusted()) {
+					return { ok: false, text: 'Tool creation requires a trusted workspace folder.' };
+				}
+				const path = workspaceToolPath(params.name);
+				if (typeof params.contents !== 'string' || !params.contents.trim()) {
+					return { ok: false, text: 'Supply the complete Node.js module in contents.' };
+				}
+				const result = await this._writeFileWithCheckpoint(path, params.contents, cwd, sessionResource, chatRequestId, call.toolCallId, true);
+				return result.ok ? { ...result, text: `${result.text}. Test via run_in_terminal in ${cwd.fsPath}: node ./${path} [arguments]` } : result;
+			}
 
 			// Map Copilot model names → Continue fallback names when Copilot tool is absent.
 			const continueName = remapCopilotNameToContinueFallback(call.name);
@@ -3510,6 +3531,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		sessionResource: URI,
 		requestId: string,
 		toolCallId: string,
+		createOnly = false,
 	): Promise<{ ok: boolean; text: string; editUri?: URI; editKind?: 'create' | 'edit'; checkpointWarning?: string; checkpointProtected?: boolean }> {
 		const uri = resolveWorkspacePath(cwd, pathParam.trim() || '.');
 		const model = this._chatService.getSession(sessionResource);
@@ -3532,7 +3554,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		}
 		let result: { ok: boolean; text: string; editUri?: URI; editKind?: 'create' | 'edit' } | undefined;
 		try {
-			result = await this._writeFile(pathParam, contents, cwd);
+			result = await this._writeFile(pathParam, contents, cwd, createOnly);
 		} finally {
 			if (started && editingSession && response) {
 				try {
@@ -3553,6 +3575,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		pathParam: string,
 		contents: string,
 		cwd: URI | undefined,
+		createOnly = false,
 	): Promise<{ ok: boolean; text: string; editUri?: URI; editKind?: 'create' | 'edit' }> {
 		const rel = pathParam.trim() || '.';
 		const uri = resolveWorkspacePath(cwd, rel);
@@ -3566,6 +3589,9 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 				};
 			}
 			const exists = await this._fileService.exists(uri);
+			if (createOnly && exists) {
+				return { ok: false, text: `${rel} already exists. Inspect it before reusing it or choose another tool name.` };
+			}
 			const buffer = VSBuffer.fromString(contents);
 						if (exists) {
 				// When the file is already open in an editor, IFileService.writeFile writes raw
@@ -3596,7 +3622,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			if (!(await this._fileService.exists(parent))) {
 				await this._fileService.createFolder(parent);
 			}
-			await this._fileService.createFile(uri, buffer, { overwrite: true });
+			await this._fileService.createFile(uri, buffer, { overwrite: !createOnly });
 			this._logService.info(`[Continue] write_file create ${uri.fsPath}`);
 			return { ok: true, text: `Created ${rel} (${contents.length} chars)`, editUri: uri, editKind: 'create' };
 		} catch (err) {
@@ -5150,6 +5176,7 @@ class ContinueChatAgentContribution extends Disposable implements IWorkbenchCont
 			@IStorageService storageService: IStorageService,
 			@IDialogService dialogService: IDialogService,
 			@IChatService chatService: IChatService,
+			@IWorkspaceTrustManagementService workspaceTrust: IWorkspaceTrustManagementService,
 		) {
 			super();
 
@@ -5170,6 +5197,7 @@ class ContinueChatAgentContribution extends Disposable implements IWorkbenchCont
 				storageService,
 				dialogService,
 				chatService,
+				workspaceTrust,
 			));
 		const registrations: Array<{
 			id: string;
