@@ -22,6 +22,7 @@ import { formatSupersetToolDisplayName, loadAgentToolSuperset } from './continue
 import {
 	IMobiusAgentHarness,
 	IMobiusHarnessTurnContext,
+	MODEL_LED_SETTING,
 } from './continueAgentHarness.js';
 import { ContinueAgentToolSchema } from './continueAgentToolsBridge.js';
 import { TOOL_AUTHORING_HINT } from './continueToolAuthoring.js';
@@ -75,13 +76,13 @@ export class StepBudgetGuard {
 
 	incrementStep(): { allowed: boolean; warning?: string } {
 		this._currentStep++;
-		if (this._currentStep >= this.maxSteps) {
+		if (this._currentStep > this.maxSteps) {
 			return {
 				allowed: false,
 				warning: `[DeepSeek Guard]: Step budget exhausted (${this._currentStep}/${this.maxSteps}). Concluding turn immediately.`,
 			};
 		}
-		if (this._currentStep >= Math.floor(this.maxSteps * 0.8)) {
+		if (this._currentStep === Math.floor(this.maxSteps * 0.8)) {
 			return {
 				allowed: true,
 				warning: `[DeepSeek Guard]: Approaching step budget (${this._currentStep}/${this.maxSteps}). Please finalize deliverables and wrap up the task.`,
@@ -200,7 +201,8 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 
 		// Initialize guards and working memory
 		const antiRepetitionGuard = new AntiRepetitionGuard();
-		const stepBudgetGuard = new StepBudgetGuard(25);
+		const modelLed = services.configurationService.getValue<boolean>(MODEL_LED_SETTING) !== false;
+		const stepBudgetGuard = new StepBudgetGuard(modelLed ? 100000 : 25);
 		const memory = createWorkingMemory(request.message);
 
 		// Load tools superset (capability seams)
@@ -238,7 +240,7 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 		});
 
 		// Append existing relevant history (only include complete User+Assistant turn pairs)
-		for (const h of history.slice(-6)) {
+		for (const h of modelLed ? history : history.slice(-6)) {
 			const userText = h.request?.message?.trim();
 			const responseText = extractAssistantHistoryText(h.response);
 			if (userText && responseText) {
@@ -266,6 +268,8 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 
 		let guardIntervention: string | undefined = undefined;
 
+		let previousResult: string | undefined;
+		let consecutiveMatches = 0;
 		// Turn loop
 		while (!token.isCancellationRequested) {
 			const budgetCheck = stepBudgetGuard.incrementStep();
@@ -293,15 +297,16 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 
 			// Send model request
 			let assistantText = '';
+			let reasoning = '';
 			const toolUses: IChatResponseToolUsePart[] = [];
 
 			try {
 				const response = await services.languageModelsService.sendChatRequest(
 					modelId,
 					undefined,
-					messages,
+					context.fitContext?.(messages) ?? messages,
 					{
-						tools,
+						tools: [...tools, ...(context.pluginTools ?? [])],
 						tool_choice: 'auto',
 					},
 					token,
@@ -316,6 +321,8 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 						if (item.type === 'text' && item.value) {
 							assistantText += item.value;
 							progress([{ kind: 'markdownContent', content: new MarkdownString(item.value) }]);
+						} else if (item.type === 'thinking') {
+							reasoning += typeof item.value === 'string' ? item.value : item.value.join('');
 						} else if (item.type === 'tool_use') {
 							toolUses.push(item);
 						}
@@ -339,6 +346,9 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 			// Commit assistant message to conversation log
 			if (assistantText.trim() || toolUses.length > 0) {
 				const contentParts: IChatMessagePart[] = [];
+				if (reasoning) {
+					contentParts.push({ type: 'thinking', value: reasoning });
+				}
 				if (assistantText.trim()) {
 					contentParts.push({ type: 'text', value: assistantText });
 				}
@@ -411,12 +421,22 @@ export class DeepSeekAgentHarness implements IMobiusAgentHarness {
 					pastTenseMessage: outcome.ok ? `${displayName} done` : `${displayName} failed`,
 				}]);
 
+				const signature = JSON.stringify([call.name, call.parameters, outcome.ok, outcome.text]);
+				consecutiveMatches = signature === previousResult ? consecutiveMatches + 1 : 1;
+				previousResult = signature;
+				if (modelLed && consecutiveMatches >= 8) {
+					progress([{ kind: 'markdownContent', content: new MarkdownString('Stopped after eight identical tool calls with unchanged results.') }]);
+					return {};
+				}
+
 				// 4. Feed tool result back to model messages
 				messages.push({
 					role: ChatMessageRole.User,
 					content: [{
-						type: 'text',
-						value: `[Tool Result: ${call.name} (${outcome.ok ? 'SUCCESS' : 'FAILURE'})]\n${outcome.text}`,
+						type: 'tool_result',
+						toolCallId: call.toolCallId,
+						isError: !outcome.ok,
+						value: [{ type: 'text', value: outcome.text }],
 					}],
 				});
 			}

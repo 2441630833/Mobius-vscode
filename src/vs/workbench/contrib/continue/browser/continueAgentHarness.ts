@@ -11,7 +11,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IChatAgentRequest, IChatAgentResult, IChatAgentHistoryEntry } from '../../chat/common/participants/chatAgents.js';
 import { IChatProgress } from '../../chat/common/chatService/chatService.js';
-import { IChatMessagePart, ILanguageModelsService } from '../../chat/common/languageModels.js';
+import { IChatMessage, IChatMessagePart, ILanguageModelsService } from '../../chat/common/languageModels.js';
+import type { ContinueAgentToolSchema } from './continueAgentToolsBridge.js';
 import { IPromptsService } from '../../chat/common/promptSyntax/service/promptsService.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -26,6 +27,8 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 
 export const MOBIUS_HARNESS_ENGINE_SETTING = 'mobius.agentHarness.engine';
+export const MODEL_LED_SETTING = 'mobius.agentHarness.modelLed';
+export const DSH_SEARCH_SETTING = 'mobius.agentHarness.deepSeekSearch';
 
 export type MobiusHarnessEngineId = 'continue' | 'deepseek';
 
@@ -62,6 +65,8 @@ export interface IMobiusHarnessTurnContext {
 	readonly modelId: string;
 	readonly cwd?: URI;
 	readonly requestAttachmentParts?: readonly IChatMessagePart[];
+	readonly pluginTools?: readonly ContinueAgentToolSchema[];
+	readonly fitContext?: (messages: IChatMessage[]) => IChatMessage[];
 	readonly routingContext?: IMobiusHarnessRoutingContext;
 	readonly services: IMobiusHarnessServices;
 	readonly executeTool: (

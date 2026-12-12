@@ -9,7 +9,7 @@ import type { IFileService } from '../../../../platform/files/common/files.js';
 
 export const MOBIUS_SOURCE_ROOT = 'mobius.agentHarness.sourceRoot';
 
-export const TOOL_AUTHORING_HINT = 'When available tools cannot complete the user task, use locate_mobius_source to inspect relevant implementations if needed, then create_workspace_tool to write a reusable Node.js CLI. Test it with run_in_terminal and use its output to finish the task. Follow existing permissions, including disabled tools. Do not modify the IDE installation or source checkout to extend the current session.';
+export const TOOL_AUTHORING_HINT = 'When available tools cannot complete the user task, automatically check list_workspace_tools and inspect relevant helpers before reuse. If missing, use locate_mobius_source for implementation examples when useful, then create_workspace_tool to write a reusable Node.js CLI with a non-mutating --self-test and set runSelfTest to true. Check the result, fix failures, and use the CLI via run_in_terminal to finish the task. Follow existing permissions, including disabled tools. Do not modify the IDE installation or source checkout to extend the current session.';
 
 const bridgePath = 'src/vs/workbench/contrib/continue/browser/continueAgentToolsBridge.ts';
 

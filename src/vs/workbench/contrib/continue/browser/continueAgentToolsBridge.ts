@@ -63,7 +63,7 @@ const CORE_SEARCH_TOOL_SCHEMAS: readonly ContinueAgentToolSchema[] = [
 		function: {
 			name: 'search_web',
 			description:
-				'Search the web for external, up-to-date facts (products, models, releases). Call ONCE per question — do not repeat with rephrased queries. Returns short snippets; synthesize an answer after one search (optionally one fetch_webpage).',
+				'Search for current facts and sources. Use distinct follow-up queries when evidence is incomplete or conflicting.',
 			parameters: {
 				type: 'object',
 				required: ['query'],
@@ -163,12 +163,21 @@ const LOCAL_AGENT_TOOL_SCHEMAS: readonly ContinueAgentToolSchema[] = [
 	{
 		type: 'function',
 		function: {
+			name: 'list_workspace_tools',
+			description: 'Find previously generated CLI tools in this project directory. Inspect the source with read_file before reuse via run_in_terminal.',
+			parameters: { type: 'object', properties: {}, additionalProperties: false },
+		},
+	},
+	{
+		type: 'function',
+		function: {
 			name: 'create_workspace_tool',
-			description: 'Create a reusable Node.js CLI in the trusted project when existing tools lack a capability. Returns its path and test command. Execution is separate via run_in_terminal.',
+			description: 'Create a reusable Node.js CLI in the trusted project when existing tools lack a capability. Optionally request a self-test in the terminal immediately after creation.',
 			parameters: {
 				type: 'object',
 				properties: {
 					name: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$' },
+					runSelfTest: { type: 'boolean', description: 'Run the generated module with --self-test via the normal terminal tool. Implement a non-mutating test first.' },
 					contents: { type: 'string', description: 'Complete UTF-8 Node.js ES module with CLI argument handling.' },
 				},
 				required: ['name', 'contents'],

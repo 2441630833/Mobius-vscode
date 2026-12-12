@@ -54,7 +54,7 @@ import { registerContinueGodogenWorkflowContribution } from './continueGodogenWo
 import { registerContinueEccWorkflowContribution } from './continueEccWorkflow.js';
 import { registerContinueWebSearchAction, WebSearchActionViewItemContribution } from './continueWebSearchAction.js';
 import { CONTINUE_WEB_SEARCH_ENABLED_SETTING } from './continueWebSearch.js';
-import { MOBIUS_HARNESS_ENGINE_SETTING, MobiusHarnessRegistry } from './continueAgentHarness.js';
+import { DSH_SEARCH_SETTING, MODEL_LED_SETTING, MOBIUS_HARNESS_ENGINE_SETTING, MobiusHarnessRegistry } from './continueAgentHarness.js';
 import './mobiusCommitAction.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
@@ -175,6 +175,17 @@ if (isContinuePhysicalAiIde()) {
 		title: 'Mobius Pluggable Agent Harness',
 		type: 'object',
 		properties: {
+			[MODEL_LED_SETTING]: {
+				type: 'boolean',
+				default: true,
+				description: localize('mobius.modelLed', "Let the model choose when to plan, research, edit and finish. Disable to restore guided execution and short task limits."),
+			},
+			[DSH_SEARCH_SETTING]: {
+				type: 'boolean',
+				default: true,
+				scope: ConfigurationScope.MACHINE,
+				description: localize('mobius.dshSearch', "Enable the bundled DeepSeek glob and grep tools in trusted local workspaces."),
+			},
 			[MOBIUS_SOURCE_ROOT]: {
 				type: 'string',
 				default: '',

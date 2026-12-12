@@ -106,7 +106,7 @@ import { acquireIndexingPause } from './continueIndexingPause.js';
 import { collectContinueRequestAttachments } from './continueOcrPreprocessor.js';
 import { isWebSearchEnabled } from './continueWebSearch.js';
 import { RunInTerminalTool } from '../../terminalContrib/chatAgentTools/browser/tools/runInTerminalTool.js';
-import { MobiusHarnessRegistry, MOBIUS_HARNESS_ENGINE_SETTING } from './continueAgentHarness.js';
+import { DSH_SEARCH_SETTING, MODEL_LED_SETTING, MobiusHarnessRegistry, MOBIUS_HARNESS_ENGINE_SETTING } from './continueAgentHarness.js';
 import { DeepSeekAgentHarness, extractAssistantHistoryText } from './continueDeepSeekHarness.js';
 import { ContinueAgentHarness } from './continueContinueHarness.js';
 
@@ -641,6 +641,8 @@ Current Errors:
 ${problemSummary}`;
 }
 
+const MODEL_LED_SYSTEM = `You are Mobius Agent. Follow the user's objective and workspace instructions. Choose an approach, tools and level of investigation appropriate to the task. Answer directly when sufficient. For complex work use a plan when helpful, carry out authorized work, verify results, and report concrete outcomes and blockers. Use native tool calls. Prefer existing capabilities, including available DeepSeek search tools. Research multiple sources when useful. Respect user settings, permissions and cancellation.`;
+
 const AGENT_EXECUTE_SYSTEM = `You are Mobius Agent — an autonomous coding agent that EXECUTES.
 
 CRITICAL RULES:
@@ -815,9 +817,12 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			|| isPptMode
 			|| isGameMode;
 		const isSubagentInvocation = Boolean(request.subAgentInvocationId || request.subAgentName);
-		const docEditTask = isDocumentationEditTask(request.message);
+		const modelLed = this._configurationService.getValue<boolean>(MODEL_LED_SETTING) !== false;
+		const docEditTask = !modelLed && isDocumentationEditTask(request.message);
 		const codeChangeIntent = hasCodeChangeIntent(request.message) || isExecuteNowMessage(request.message) || isGameMode || isChipMode || isPptMode;
 		const investigateIntent = docEditTask ? false : hasInvestigateIntent(request.message);
+		let pluginSession: { dispose(): void } | undefined;
+		const closePlugins = () => this._commandService.executeCommand('mobius.dsh.close', request.requestId).catch(err => this._logService.warn('[Mobius] Closing plugin session', err));
 		const releaseIndexingPause = isAgentMode && !isSubagentInvocation
 			? acquireIndexingPause(this._commandService, this._logService)
 			: () => { };
@@ -1058,6 +1063,18 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			}]);
 		}
 
+		let pluginTools: readonly ContinueAgentToolSchema[] = [];
+		if (isAgentMode && cwd?.scheme === 'file' && this._workspaceTrust.isWorkspaceTrusted()
+			&& this._configurationService.getValue<boolean>(DSH_SEARCH_SETTING) !== false && !token.isCancellationRequested) {
+			pluginSession = token.onCancellationRequested(() => void closePlugins());
+			try {
+				pluginTools = await this._commandService.executeCommand<ContinueAgentToolSchema[]>('mobius.dsh.list', request.requestId, cwd.fsPath) ?? [];
+			} catch (err) {
+				this._logService.warn('[Mobius] DeepSeek search unavailable, using built-in tools', err);
+				pluginSession.dispose();
+				pluginSession = undefined;
+			}
+		}
 		const activeHarness = MobiusHarnessRegistry.getActiveHarness();
 		const requestedDeepSeekHarness = /^\/deepseek(?:\s+|$)/i.test(request.message.trim());
 		if (!isSubagentInvocation && (activeHarness.id === 'deepseek' || requestedDeepSeekHarness)) {
@@ -1076,6 +1093,11 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 					modelId,
 					cwd,
 					requestAttachmentParts: attachments.parts,
+					pluginTools,
+					fitContext: messages => {
+						const model = this._languageModelsService.lookupLanguageModel(modelId);
+						return pruneHistoryForContext(messages, model?.maxInputTokens ?? 0, model?.maxOutputTokens ?? 4096);
+					},
 					routingContext: {
 						skillCatalog,
 						skillAttachments,
@@ -1120,7 +1142,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			}
 		}
 
-		const todoListIntent = isAgentMode && !isSubagentInvocation && !token.isCancellationRequested
+		const todoListIntent = !modelLed && isAgentMode && !isSubagentInvocation && !token.isCancellationRequested
 			&& initializeRequestTodos(this._chatTodoListService, request.sessionResource, request.message);
 
 		// Overlap Continue rules RPC with OCR / vision prep — rules are not needed until system prompt assembly.
@@ -1128,7 +1150,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			? loadContinueAgentRules(this._commandService, request.message, this._logService)
 			: Promise.resolve(undefined);
 
-		let agentSystem = AGENT_EXECUTE_SYSTEM + '\n\n' + TOOL_AUTHORING_HINT;
+		let agentSystem = (modelLed ? MODEL_LED_SYSTEM : AGENT_EXECUTE_SYSTEM) + '\n\n' + TOOL_AUTHORING_HINT;
 		if (isAgentMode && !isSubagentInvocation) {
 			agentSystem += '\n\nWhen you choose to use an additional skill or delegate to a subagent, briefly tell the user your practical reason in ordinary language. State only what you actually intend or did; do not claim a suggestion was used without loading it or a subagent was run without a tool call. Do not reveal private chain-of-thought.';
 		}
@@ -1192,7 +1214,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		const webSearchEnabled = isWebSearchEnabled(this._configurationService);
 		const isOnline = webSearchEnabled ? true : probeOnline;
 		const allowWebSearch = webSearchEnabled;
-		const webSearchIntent = allowWebSearch && rawWebSearchIntent;
+		const webSearchIntent = !modelLed && allowWebSearch && rawWebSearchIntent;
 		if (!probeOnline && rawWebSearchIntent) {
 			this._logService.info('[Continue] Reachability probe failed; keeping search_web available and letting the tool report real network errors');
 		}
@@ -1248,6 +1270,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			isOnline,
 			webSearchEnabled,
 			eccAdvisory,
+			modelLed,
 		);
 
 		if (!isAgentMode) {
@@ -1264,6 +1287,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			this._configurationService,
 			{ includeFpgaTools: isChipMode, includeGodotTools: isGameMode },
 		);
+		agentTools = [...agentTools, ...pluginTools];
 		if (!allowWebSearch) {
 			agentTools = agentTools.filter(t => t.function.name !== 'search_web');
 		}
@@ -1379,7 +1403,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		}
 		// Coding / investigate / URL+web research: long runway only. Never apply the 16-turn
 		// Q&A soft cap when the prompt has web/URL intent (that aborted mid-update).
-		const maxTurns = docEditTask
+		const maxTurns = modelLed ? RUNAWAY_TOOL_TURN_GUARD : docEditTask
 			? DOC_EDIT_MAX_TURNS
 			: lightweightTask
 				? LIGHTWEIGHT_MAX_TURNS
@@ -1395,6 +1419,9 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		let forceFinalTodoReconciliation = false;
 		const todoCheckpoint = new RequestTodoCheckpoint();
 		const reconcileFinalTodos = (assistantText: string): boolean => {
+			if (modelLed) {
+				return false;
+			}
 			const incomplete = !assistantText.trim() || looksLikeRemainingWork(assistantText)
 				|| asksToContinueNextTurn(assistantText) || asksForUserConfirmation(assistantText)
 				|| looksLikeIncompleteHandoff(assistantText) || looksLikePromisedEditsWithoutTools(assistantText);
@@ -1453,7 +1480,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 				break;
 			}
 
-			const checkpointDue = isAgentMode && !needsInitialTodoList && todoCheckpoint.shouldSync(this._chatTodoListService.getTodos(request.sessionResource), token.isCancellationRequested);
+			const checkpointDue = !modelLed && isAgentMode && !needsInitialTodoList && todoCheckpoint.shouldSync(this._chatTodoListService.getTodos(request.sessionResource), token.isCancellationRequested);
 			const forceTool = (forceFinalTodoReconciliation || checkpointDue) ? 'manage_todo_list' : needsInitialTodoList && todoListForceNudges < MAX_TODO_LIST_FORCE_NUDGES
 				? 'manage_todo_list'
 				: needsInitialWebSearch
@@ -1478,7 +1505,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			// Force native tool_calls when coding still needs writes, or after a textual-tool dump.
 			// Bounded: tool_choice='required' forbids plain text, so leaving it on forever
 			// deadlocks a model that only wants to answer (see MAX_FORCED_TOOL_TURNS_NO_WRITE).
-			const wantNativeTools = !forceTool && (
+			const wantNativeTools = !modelLed && !forceTool && (
 				forceRequiredTools
 				|| (untilDoneIntent && codeChangeIntent && toolStats.writeSuccess === 0)
 			);
@@ -1735,7 +1762,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 					forceRequiredTools = true;
 					continue;
 				}
-				if (!needsInitialTodoList && turn === 0 && hasScaffoldProjectIntent(request.message)) {
+				if (!modelLed && !needsInitialTodoList && turn === 0 && hasScaffoldProjectIntent(request.message)) {
 					messages = [
 						...messages,
 						...(assistantText.trim() ? [{ role: ChatMessageRole.Assistant, content: [{ type: 'text' as const, value: assistantText }] }] : [{ role: ChatMessageRole.Assistant, content: [{ type: 'text' as const, value: '(Scaffolding project)' }] }]),
@@ -1866,7 +1893,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 						|| !assistantText.trim()
 					);
 
-					if (earlyStop) {
+					if (!modelLed && earlyStop) {
 						const stillMustEdit =
 							(codeChangeIntent && toolStats.writeSuccess === 0)
 							|| asksToContinueNextTurn(assistantText)
@@ -1946,7 +1973,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 					// instead of declaring completion. Without this an "implement X" request
 					// ended as soon as the model produced prose after the 2nd/3rd todo item.
 					{
-						const remainingTodos = request.sessionResource
+						const remainingTodos = !modelLed && request.sessionResource
 							? this._chatTodoListService.getTodos(request.sessionResource).filter(todo => todo.status !== 'completed')
 							: [];
 						if (
@@ -1978,7 +2005,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 			}
 
 			// Stall / propose-without-edit on non-until-done paths.
-				if (
+				if (!modelLed && (
 					asksToContinueNextTurn(assistantText)
 					|| asksForUserConfirmation(assistantText)
 					|| looksLikeIncompleteHandoff(assistantText)
@@ -1989,7 +2016,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 						isExecuteNowMessage(request.message)
 						|| looksLikeChangeProposal(assistantText)
 					))
-				) {
+				)) {
 					if (lastTurnHadTools && !assistantText.trim()) {
 						postToolContinueNudges++;
 					}
@@ -2017,7 +2044,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 				// `exitedOnTaskComplete = true`, which is why long implementations ended
 				// around the 2nd/3rd todo item with a progress summary instead of the work.
 				{
-					const remainingTodos = request.sessionResource
+					const remainingTodos = !modelLed && request.sessionResource
 						? this._chatTodoListService.getTodos(request.sessionResource).filter(todo => todo.status !== 'completed')
 						: [];
 					if (
@@ -2376,7 +2403,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 
 			// Mid-loop: stop endless explore on coding tasks — force edits early.
 			if (
-				!midLoopEditNudged
+				!modelLed && !midLoopEditNudged
 				&& codeChangeIntent
 				&& toolStats.writeSuccess === 0
 				&& turn >= EXPLORE_BEFORE_EDIT_NUDGE_TURN - 1
@@ -2556,6 +2583,10 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		return {};
 		} finally {
 			releaseIndexingPause();
+			if (pluginSession) {
+				pluginSession.dispose();
+				await closePlugins();
+			}
 			if (isAgentMode) {
 				void this._skillEmbeddingIndex.warmup(() => loadSkillWarmSnapshot(
 					this._promptsService,
@@ -3075,21 +3106,40 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 	): Promise<{ ok: boolean; text: string; editUri?: URI; editKind?: 'create' | 'edit'; checkpointWarning?: string; checkpointProtected?: boolean; resolvedPath?: string }> {
 		try {
 			const params = normalizeToolArguments(call.parameters);
+			if (call.name === 'dsh_glob' || call.name === 'dsh_grep') {
+				if (token.isCancellationRequested || this._configurationService.getValue<boolean>(DSH_SEARCH_SETTING) === false) {
+					return { ok: false, text: 'DeepSeek search disabled or cancelled.' };
+				}
+				return await this._commandService.executeCommand<{ ok: boolean; text: string }>('mobius.dsh.call', chatRequestId, call.name.slice(4), params) ?? { ok: false, text: 'DeepSeek plugin unavailable.' };
+			}
 			if (call.name === 'locate_mobius_source') {
 				const root = this._configurationService.getValue<string>(MOBIUS_SOURCE_ROOT)?.trim() ?? '';
 				const folders = this._workspaceService.getWorkspace().folders.map(folder => folder.uri);
 				const text = await locateMobiusSource(this._fileService, root, folders, this._getAppRoot());
 				return { ok: true, text };
 			}
-			if (call.name === 'create_workspace_tool') {
+			if (call.name === 'create_workspace_tool' || call.name === 'list_workspace_tools') {
 				if (!cwd || !this._workspaceService.getWorkspaceFolder(cwd) || !this._workspaceTrust.isWorkspaceTrusted()) {
 					return { ok: false, text: 'Tool creation requires a trusted workspace folder.' };
+				}
+				if (call.name === 'list_workspace_tools') {
+					const folder = await this._fileService.resolve(cwd);
+					const names = folder.children?.filter(child => child.isFile && !child.isSymbolicLink && /^\.mobius-tool-[a-z][a-z0-9_-]{0,63}\.mjs$/.test(child.name)).map(child => child.name).sort();
+					return { ok: true, text: names?.length ? JSON.stringify({ directory: cwd.fsPath, tools: names }) : 'No workspace tools yet.' };
 				}
 				const path = workspaceToolPath(params.name);
 				if (typeof params.contents !== 'string' || !params.contents.trim()) {
 					return { ok: false, text: 'Supply the complete Node.js module in contents.' };
 				}
 				const result = await this._writeFileWithCheckpoint(path, params.contents, cwd, sessionResource, chatRequestId, call.toolCallId, true);
+				if (result.ok && params.runSelfTest === true && !token.isCancellationRequested) {
+					const test = await executeRunTerminalCommand(
+						this._languageModelToolsService, this._logService,
+						{ sessionResource, workingDirectory: cwd, chatRequestId },
+						`node ./${path} --self-test`, true, token,
+					);
+					return { ...result, text: `${result.text}. Self-test ${test.ok ? 'completed' : 'failed'}: ${test.text}` };
+				}
 				return result.ok ? { ...result, text: `${result.text}. Test via run_in_terminal in ${cwd.fsPath}: node ./${path} [arguments]` } : result;
 			}
 
@@ -5041,6 +5091,7 @@ export function buildChatMessages(
 	isOnline = true,
 	webSearchEnabled = true,
 	eccAdvisory?: string,
+	modelLed = false,
 ): IChatMessage[] {
 	const messages: IChatMessage[] = [];
 
@@ -5071,7 +5122,7 @@ export function buildChatMessages(
 
 	const userParts: string[] = [];
 	const rawWebSearch = hasWebSearchIntent(currentMessage, { isOnline: true });
-	const webSearch = isOnline && webSearchEnabled && rawWebSearch;
+	const webSearch = !modelLed && isOnline && webSearchEnabled && rawWebSearch;
 	if (skillAttachments.length && !webSearch) {
 		userParts.push(...skillAttachments);
 	}
@@ -5091,7 +5142,7 @@ export function buildChatMessages(
 			'<offline-override>\nNetwork is offline: search_web and external web requests are disabled. Answer the user\'s question directly using your existing knowledge or local workspace context. Do NOT attempt to call search_web or fetch webpages.\n</offline-override>',
 		);
 	}
-	if (hasScaffoldProjectIntent(currentMessage)) {
+	if (!modelLed && hasScaffoldProjectIntent(currentMessage)) {
 		userParts.push(
 			'<scaffold-override>\nThis is a CODE PROJECT SCAFFOLD request (TypeScript/repo files). Use create_file or write_file to create each listed path immediately. Do NOT run WPS/office document generation pipelines in this turn.\n</scaffold-override>',
 		);
