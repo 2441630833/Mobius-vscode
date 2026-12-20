@@ -123,8 +123,46 @@ export function createWorkingMemory(goal: string): WorkingMemoryState {
 }
 
 // ==========================================
+const MOBIUS_UI_CHROME_LINE = /^\s*(?:>\s*)?(?:\$\([a-z0-9~-]+\)\s*)?(?:\*\*(?:Mobius Auto-Routing|Mobius Workspace Stack|Used in this turn|Skill called|Using skill|Skill load failed|Agent profile loaded|Agent profile failed|Agent invoked|Agent call failed|Mobius Self-Evolving|Generating new skill(?:\.\.\.)?|New Skill Learned|Suggested Skills|Skills Activated|Specialist Agents|Agent):?\*\*|\*(?:No new reusable skill needed|Skill generation timed out)|⚡\s*\*\*DeepSeek Agent Harness|🔒\s*_RSI:|🧠\s*_Self-evolved skill:)/i;
+const MOBIUS_UI_CHROME_WHOLE = /^\s*(?:---\s*\r?\n)?(?:>\s*)?(?:\$\([a-z0-9~-]+\)\s*)?\*\*(?:Used in this turn|Mobius Auto-Routing|Mobius Workspace Stack|Generating new skill(?:\.\.\.)?|Mobius Self-Evolving|New Skill Learned|Using skill|Skill called|Skill load failed|Agent profile loaded|Agent profile failed|Agent invoked|Agent call failed):?\*\*/i;
+
+/** Returns true if a markdown progress chunk is Mobius UI chrome that should never be fed back to the LLM as assistant history. */
+export function isMobiusUiChromeMarkdown(text: string): boolean {
+	const trimmed = text.trim();
+	if (!trimmed) {
+		return true;
+	}
+	if (MOBIUS_UI_CHROME_WHOLE.test(trimmed)) {
+		return true;
+	}
+	const nonEmptyLines = trimmed.split(/\r?\n/).filter(l => l.trim() && l.trim() !== '---');
+	if (nonEmptyLines.length > 0 && nonEmptyLines.every(l =>
+		MOBIUS_UI_CHROME_LINE.test(l)
+		|| /^\s*>\s*\$\([a-z0-9~-]+\)\s+\*\*/.test(l)
+		|| /^\s*⚡\s*\*\*DeepSeek Agent Harness/i.test(l)
+	)) {
+		return true;
+	}
+	return false;
+}
+
 /**
- * Robustly extracts plain text and progress summaries from VS Code IChatProgressHistoryResponseContent parts.
+ * Strips Mobius UI chrome lines from mixed markdown text so the model never echoes
+ * `$(layers) Mobius Workspace Stack`, `$(info) Used in this turn`, etc.
+ */
+function stripMobiusUiChrome(text: string): string {
+	if (isMobiusUiChromeMarkdown(text)) {
+		return '';
+	}
+	const lines = text.split(/\r?\n/);
+	const kept = lines.filter(line => !MOBIUS_UI_CHROME_LINE.test(line));
+	return kept.join('\n').trim();
+}
+
+/**
+ * Robustly extracts plain assistant answer text from VS Code IChatProgressHistoryResponseContent parts.
+ * Excludes thinking/reasoning traces, tool progress metadata, and Mobius UI chrome cards/footers
+ * so the model never echoes internal headers, footers, or chain-of-thought into its next reply.
  */
 export function extractAssistantHistoryText(response: ReadonlyArray<unknown> | undefined): string {
 	if (!response || !response.length) {
@@ -136,26 +174,46 @@ export function extractAssistantHistoryText(response: ReadonlyArray<unknown> | u
 			continue;
 		}
 		const p = part as Record<string, unknown>;
-		if (p.kind === 'markdownContent' || p.kind === 'agentMarkdownContentWithVulnerability') {
-			const content = p.content;
-		if (typeof content === 'string') {
-			chunks.push(content);
-		} else if (content && typeof content === 'object' && typeof (content as { value?: unknown }).value === 'string') {
-			chunks.push((content as { value: string }).value);
+		const kind = typeof p.kind === 'string' ? p.kind : '';
+		// Never feed thinking traces or non-answer progress items back as assistant prose.
+		if (kind === 'thinking'
+			|| kind === 'toolInvocation'
+			|| kind === 'toolInvocationSerialized'
+			|| kind === 'externalToolInvocationUpdate'
+			|| kind === 'reference'
+			|| kind === 'inlineReference'
+			|| kind === 'progressMessage'
+			|| kind === 'progressTask'
+			|| kind === 'progressTaskSerialized'
+			|| kind === 'confirmation'
+			|| kind === 'codeblockUri'
+			|| kind === 'textEditGroup'
+			|| kind === 'notebookEditGroup'
+			|| kind === 'workspaceEdit'
+			|| kind === 'treeData'
+			|| kind === 'command'
+			|| kind === 'warning'
+			|| kind === 'info'
+			|| kind === 'task'
+			|| kind === 'taskSerialized') {
+			continue;
 		}
-		} else if (p.kind === 'warning' || p.kind === 'info') {
+		let raw = '';
+		if (kind === 'markdownContent' || kind === 'agentMarkdownContentWithVulnerability') {
 			const content = p.content;
-		if (typeof content === 'string') {
-			chunks.push(content);
-		} else if (content && typeof content === 'object' && typeof (content as { value?: unknown }).value === 'string') {
-			chunks.push((content as { value: string }).value);
-		}
-		} else if (p.kind === 'task' || p.kind === 'taskSerialized') {
-			if (typeof p.statusMessage === 'string' && p.statusMessage) {
-				chunks.push(p.statusMessage);
+			if (typeof content === 'string') {
+				raw = content;
+			} else if (content && typeof content === 'object' && typeof (content as { value?: unknown }).value === 'string') {
+				raw = (content as { value: string }).value;
 			}
-		} else if (typeof p.value === 'string' && p.value) {
-			chunks.push(p.value);
+		} else if (!kind && typeof p.value === 'string' && p.value) {
+			raw = p.value;
+		}
+		if (raw) {
+			const cleaned = stripMobiusUiChrome(raw);
+			if (cleaned) {
+				chunks.push(cleaned);
+			}
 		}
 	}
 	return chunks.join('\n').trim();

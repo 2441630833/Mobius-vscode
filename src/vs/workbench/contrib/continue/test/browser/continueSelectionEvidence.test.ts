@@ -17,6 +17,7 @@ import {
 	selectionEvidenceForTool,
 	shouldShowEccPreflight,
 } from '../../browser/continueSelectionEvidence.js';
+import { extractAssistantHistoryText } from '../../browser/continueDeepSeekHarness.js';
 
 suite('Continue selection evidence', () => {
 	test('shows candidates separately and reports unused capabilities without claiming adoption', () => {
@@ -151,6 +152,7 @@ suite('Continue selection evidence', () => {
 
 		const badge = formatLiveCapabilityBadge({ kind: 'skill', outcome: 'success', name: 'security-review', path: skillUri.fsPath, tool: 'use_skill' });
 		assert.ok(badge.value.includes('`security-review`'));
+		assert.ok(badge.value.includes('Using skill'));
 		assert.ok(badge.value.includes('$(book)'));
 
 		const tracker = new SelectionEvidenceTracker();
@@ -210,5 +212,19 @@ suite('Continue selection evidence', () => {
 			created: false,
 		});
 		assert.ok(updated.value.includes('updated'));
+	});
+
+	test('extractAssistantHistoryText strips thinking traces and Mobius UI chrome', () => {
+		const extracted = extractAssistantHistoryText([
+			{ kind: 'markdownContent', content: { value: '> $(sparkle) **Mobius Auto-Routing** · Stack: `python`  \n> $(lightbulb) **Suggested Skills:** `python-patterns`\n\n' } },
+			{ kind: 'markdownContent', content: { value: '> $(layers) **Mobius Workspace Stack:** `python`\n\n' } },
+			{ kind: 'thinking', value: 'The user is asking who I am. I should answer simply.' },
+			{ kind: 'markdownContent', content: { value: '$(book) **Using skill:** `python-patterns`\n\n' } },
+			{ kind: 'markdownContent', content: { value: '我是 Mobius Agent。' } },
+			{ kind: 'markdownContent', content: { value: '\n\n---\n$(info) **Used in this turn** — **Skills:** none\n' } },
+			{ kind: 'markdownContent', content: { value: '\n\n$(sync~spin) **Generating new skill...**\n' } },
+			{ kind: 'markdownContent', content: { value: '\n\n$(sparkle) **New Skill Learned** (created): `demo-skill`\n' } },
+		]);
+		assert.strictEqual(extracted, '我是 Mobius Agent。');
 	});
 });

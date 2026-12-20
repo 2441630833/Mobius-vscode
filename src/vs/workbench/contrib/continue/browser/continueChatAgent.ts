@@ -4,7 +4,7 @@
 
 import { isPromptFileVariableEntry } from '../../chat/common/attachments/chatVariableEntries.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -833,8 +833,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			?? this._workspaceService.getWorkspace().folders[0]?.uri;
 		let eccRoot: URI | undefined;
 		const selectionEvidence = new SelectionEvidenceTracker();
-		let stackLabels: string[] = [];
-		let suggestedSkillCards: AutoRoutingCardItem[] = [];
+		const announcedCapabilities = new Set<string>();
 		let eccPreflightResult: import('./continueEccWorkflow.js').EccPreflightResult | undefined;
 		if (isAgentMode && !isSubagentInvocation) {
 			eccRoot = await findEccRootUri(this._fileService, cwd, this._workspaceService, this._getAppRoot())
@@ -1026,7 +1025,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 				pushRef(active.uri);
 			}
 
-			suggestedSkillCards = suggestedSkills.map(s => ({
+			const suggestedSkillCards: AutoRoutingCardItem[] = suggestedSkills.map(s => ({
 				name: s.name,
 				uri: s.uri,
 				path: s.path,
@@ -1043,7 +1042,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 				activation: a.activation,
 			}));
 
-			stackLabels = eccPreflightResult?.ok ? extractStackLabels(eccPreflightResult.projectType) : [];
+			const stackLabels = eccPreflightResult?.ok ? extractStackLabels(eccPreflightResult.projectType) : [];
 			const routingCard = formatAutoRoutingCard({
 				activeAgent: activeAgentCard,
 				activeSkills: activeSkillCards,
@@ -1138,10 +1137,6 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 						);
 					},
 				});
-				const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary({ suggestedSkills: suggestedSkillCards, stack: stackLabels });
-				if (summaryMd) {
-					progress([{ kind: 'markdownContent', content: summaryMd }]);
-				}
 				return harnessResult;
 			}
 		}
@@ -1156,7 +1151,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 
 		let agentSystem = (modelLed ? MODEL_LED_SYSTEM : AGENT_EXECUTE_SYSTEM) + '\n\n' + TOOL_AUTHORING_HINT;
 		if (isAgentMode && !isSubagentInvocation) {
-			agentSystem += '\n\nWhen you choose to use an additional skill or delegate to a subagent, briefly tell the user your practical reason in ordinary language. State only what you actually intend or did; do not claim a suggestion was used without loading it or a subagent was run without a tool call. Do not reveal private chain-of-thought.';
+			agentSystem += '\n\nWhen you choose to use an additional skill or delegate to a subagent, briefly tell the user your practical reason in ordinary language. State only what you actually intend or did; do not claim a suggestion was used without loading it or a subagent was run without a tool call. Never echo Mobius UI cards (such as "Mobius Auto-Routing", "Mobius Workspace Stack", or "Used in this turn") and never output internal reasoning or chain-of-thought in your reply.';
 		}
 		if (isAgentMode && !isSubagentInvocation && agentRouting?.activeAgentPrompt) {
 			agentSystem += `\n\n${agentRouting.activeAgentPrompt}`;
@@ -2127,6 +2122,19 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 					invocationMessage: formatToolInvocationStartMessage(call),
 				}]);
 
+				// Announce skill / agent-profile usage right when it starts (no noisy end-of-turn summary).
+				const startEvidence = !isSubagentInvocation
+					? selectionEvidenceForTool(remapCopilotNameToContinueFallback(call.name) ?? call.name, call.parameters, true, cwd, eccRoot)
+					: undefined;
+				let announcedStartKey: string | undefined;
+				if (startEvidence && (startEvidence.kind === 'skill' || startEvidence.kind === 'agent-profile')) {
+					announcedStartKey = `${startEvidence.kind}:${startEvidence.name.toLowerCase()}`;
+					if (!announcedCapabilities.has(announcedStartKey)) {
+						announcedCapabilities.add(announcedStartKey);
+						progress([{ kind: 'markdownContent', content: formatLiveCapabilityBadge(startEvidence) }]);
+					}
+				}
+
 				const todosBeforeCall = this._chatTodoListService.getTodos(request.sessionResource);
 				if (call.name === 'search_web') {
 					needsInitialWebSearch = false;
@@ -2208,7 +2216,12 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 					? { ...rawEvidence, path: resolvedPath }
 					: rawEvidence;
 				if (evidence && selectionEvidence.add(evidence) && !isSubagentInvocation) {
-					progress([{ kind: 'markdownContent', content: formatLiveCapabilityBadge(evidence) }]);
+					const capKey = `${evidence.kind}:${evidence.name.toLowerCase()}`;
+					const alreadyAnnounced = evidence.outcome === 'success' && announcedCapabilities.has(capKey);
+					if (!alreadyAnnounced) {
+						announcedCapabilities.add(capKey);
+						progress([{ kind: 'markdownContent', content: formatLiveCapabilityBadge(evidence) }]);
+					}
 					if (evidence.outcome === 'success' && evidence.path) {
 						progress([{ kind: 'reference', reference: URI.file(evidence.path) }]);
 					}
@@ -2479,13 +2492,6 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		if (needsFinalAnswer && !token.isCancellationRequested && !stoppedForRateLimit && !stoppedForContextOverflow) {
 			await this._forceFinalAnswer(modelId, messages, progress, token);
 		}
-
-		if (isAgentMode && !isSubagentInvocation) {
-			const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary({ suggestedSkills: suggestedSkillCards, stack: stackLabels });
-			if (summaryMd) {
-				progress([{ kind: 'markdownContent', content: summaryMd }]);
-			}
-		}
 		if (routedSkillNames.length) {
 			const outcome = classifySkillRoutingOutcome(toolStats);
 			this._skillFeedbackStore.recordOutcome(routedSkillNames, outcome);
@@ -2532,8 +2538,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		}
 
 		// Self-evolution: distill a reusable skill from complex successful tasks.
-		// Fire-and-forget — never blocks the agent turn. Generated SKILL.md files
-		// are auto-discovered by the hybrid router on the next session.
+		// Show progress and final clickable result right in the chat UI while the stream is still open.
 		if (exitedOnTaskComplete && isAgentMode && toolStats.writeSuccess > 0 && !token.isCancellationRequested) {
 			const record = taskRecorder.finish(true, lastAssistantText || '');
 			if (this._selfEvolving.willAttemptGeneration(record)) {
@@ -2542,19 +2547,24 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 					content: new MarkdownString(
 						localize(
 							'continue.selfEvolvingTriggered',
-							"\n\n$(sparkle) **Mobius Self-Evolving** — evaluating this task in the background to distill a reusable skill...\n",
+							"\n\n$(sync~spin) **Generating new skill...** — evaluating this task to save a reusable workflow.\n",
 						),
 						{ supportThemeIcons: true },
 					),
 				}]);
-			}
-			this._selfEvolving.maybeGenerateFromTask(record, CancellationToken.None)
-				.then(generated => {
+				const genCts = new CancellationTokenSource(token);
+				const timeoutHandle = setTimeout(() => genCts.cancel(), 30_000);
+				try {
+					const generated = await this._selfEvolving.maybeGenerateFromTask(record, genCts.token);
 					if (generated) {
 						this._logService.info(
 							`[SelfEvolving] ${generated.created ? 'Created' : 'Updated'} skill: ${generated.name}`,
 						);
-						// Surface immediately via VS Code notification so it is always visible even after the chat stream closes.
+						progress([{
+							kind: 'markdownContent',
+							content: formatSelfEvolvedSkillBadge(generated),
+						}]);
+						progress([{ kind: 'reference', reference: URI.file(generated.path) }]);
 						const actionLabel = generated.created
 							? localize('continue.selfEvolved.notifCreated', 'New skill created: "{0}" (auto-loads on matching tasks).', generated.name)
 							: localize('continue.selfEvolved.notifUpdated', 'Skill updated: "{0}".', generated.name);
@@ -2574,17 +2584,30 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 								}],
 							},
 						});
-						try {
-							progress([{
-								kind: 'markdownContent',
-								content: formatSelfEvolvedSkillBadge(generated),
-							}]);
-						} catch {
-							// Response stream may already be finalized after invoke() returns.
-						}
+					} else if (genCts.token.isCancellationRequested && !token.isCancellationRequested) {
+						progress([{
+							kind: 'markdownContent',
+							content: new MarkdownString(
+								localize('continue.selfEvolvingTimeout', "\n$(clock) *Skill generation timed out; skipped.*\n"),
+								{ supportThemeIcons: true },
+							),
+						}]);
+					} else {
+						progress([{
+							kind: 'markdownContent',
+							content: new MarkdownString(
+								localize('continue.selfEvolvingSkipped', "\n$(info) *No new reusable skill needed for this task.*\n"),
+								{ supportThemeIcons: true },
+							),
+						}]);
 					}
-				})
-				.catch(err => this._logService.warn('[SelfEvolving] Background generation failed', err));
+				} catch (err) {
+					this._logService.warn('[SelfEvolving] Generation failed', err);
+				} finally {
+					clearTimeout(timeoutHandle);
+					genCts.dispose();
+				}
+			}
 
 			// RSI: independently evaluate the (possibly just-grown) skill set against the
 			// hidden acceptance set and 5 gates. Fire-and-forget; promote/rollback only.

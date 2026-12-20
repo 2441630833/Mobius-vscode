@@ -175,11 +175,11 @@ export function formatLiveCapabilityBadge(event: SelectionEvidence): MarkdownStr
 	let text: string;
 	if (event.kind === 'skill') {
 		text = event.outcome === 'success'
-			? `$(book) **${localize('continue.live.skillUsed', 'Skill called')}:** ${link}`
+			? `$(book) **${localize('continue.live.skillUsed', 'Using skill')}:** ${link}`
 			: `$(warning) **${localize('continue.live.skillFailed', 'Skill load failed')}:** ${link}`;
 	} else if (event.kind === 'agent-profile') {
 		text = event.outcome === 'success'
-			? `$(hubot) **${localize('continue.live.agentProfileUsed', 'Agent profile loaded')}:** ${link}`
+			? `$(hubot) **${localize('continue.live.agentProfileUsed', 'Using agent')}:** ${link}`
 			: `$(warning) **${localize('continue.live.agentProfileFailed', 'Agent profile failed')}:** ${link}`;
 	} else {
 		text = event.outcome === 'success'

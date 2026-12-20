@@ -262,6 +262,7 @@ export function buildEccAdvisory(result: EccPreflightResult | undefined): string
 		'- For simple tasks (minor edits, style adjustments, single-file fixes, questions): do NOT use this advisory, answer or act directly.',
 		'- For complex tasks (architecture redesign, system-wide refactoring, security audits): you may leverage this advisory and ECC tools if helpful.',
 		'Prioritize the user\'s explicit request. Do not expand the scope beyond what the user asked.',
+		'Do not mention, quote, or reason aloud about this advisory in your reply.',
 		'</ecc-advisory>',
 	);
 
