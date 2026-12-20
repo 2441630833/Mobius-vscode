@@ -283,12 +283,26 @@ export class SelectionEvidenceTracker {
 	}
 
 	/** Rich Markdown footer summarizing skills & agents actually activated/called in this turn. */
-	formatCapabilitiesUsedSummary(): MarkdownString | undefined {
+	formatCapabilitiesUsedSummary(options?: { readonly suggestedSkills?: readonly AutoRoutingCardItem[]; readonly stack?: readonly string[] }): MarkdownString | undefined {
 		const skills = this.getSuccessful('skill');
 		const profiles = this.getSuccessful('agent-profile');
 		const subagents = this.getSuccessful('agent');
+		const suggested = dedupeCardItems(options?.suggestedSkills ?? []);
+		const stack = (options?.stack ?? []).filter(Boolean);
+		const usedSkillNames = new Set(skills.map(s => s.name.trim().toLowerCase()));
+		const unusedSuggested = suggested.filter(s => !usedSkillNames.has(s.name.trim().toLowerCase()));
+
 		if (!skills.length && !profiles.length && !subagents.length) {
-			return undefined;
+			if (!suggested.length && !stack.length) {
+				return undefined;
+			}
+			const unusedNote = unusedSuggested.length
+				? ` *(${localize('continue.summary.suggestedNotActivated', 'suggested: {0} — not activated', unusedSuggested.map(s => `\`${s.name.replace(/[[\]`<>]/g, '')}\``).join(', '))})*`
+				: '';
+			return new MarkdownString(
+				`\n\n---\n$(info) **${localize('continue.summary.usedTitle', 'Used in this turn')}** — **${localize('continue.summary.skills', 'Skills')}:** ${localize('continue.selection.none', 'none')}${unusedNote}\n`,
+				{ isTrusted: true, supportThemeIcons: true },
+			);
 		}
 		const segments: string[] = [];
 		if (profiles.length) {
@@ -300,11 +314,26 @@ export class SelectionEvidenceTracker {
 		if (subagents.length) {
 			segments.push(`**${localize('continue.summary.subagents', 'Subagents')}:** ${subagents.map(a => `\`${a.name}\``).join(', ')}`);
 		}
+		const unusedSuffix = unusedSuggested.length
+			? ` *(${localize('continue.summary.notActivated', 'not activated: {0}', unusedSuggested.map(s => `\`${s.name.replace(/[[\]`<>]/g, '')}\``).join(', '))})*`
+			: '';
 		return new MarkdownString(
-			`\n\n---\n$(pass-filled) **${localize('continue.summary.usedTitle', 'Used in this turn')}** — ${segments.join(' · ')}\n`,
+			`\n\n---\n$(pass-filled) **${localize('continue.summary.usedTitle', 'Used in this turn')}** — ${segments.join(' · ')}${unusedSuffix}\n`,
 			{ isTrusted: true, supportThemeIcons: true },
 		);
 	}
+}
+
+/** Rich Markdown card/badge shown when a background self-evolving skill is created or updated. */
+export function formatSelfEvolvedSkillBadge(skill: { readonly name: string; readonly path: string; readonly created: boolean; readonly description?: string }): MarkdownString {
+	const link = formatCapabilityLink({ name: skill.name, path: skill.path, description: skill.description });
+	const action = skill.created
+		? localize('continue.selfEvolved.created', 'created')
+		: localize('continue.selfEvolved.updated', 'updated');
+	return new MarkdownString(
+		`\n\n$(sparkle) **${localize('continue.selfEvolved.title', 'New Skill Learned')}** (${action}): ${link} — ${localize('continue.selfEvolved.note', 'saved to auto-skills and will load on matching future tasks.')}\n`,
+		{ isTrusted: true, supportThemeIcons: true },
+	);
 }
 
 export function formatRoutingCandidates(skills: readonly string[], agents: readonly string[]): string {

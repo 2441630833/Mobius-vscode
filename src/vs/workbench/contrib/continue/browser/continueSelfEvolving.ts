@@ -97,6 +97,17 @@ export class ContinueSelfEvolving {
 		this._globalSkillsRoot = joinPath(URI.file(this._userHome()), AUTO_SKILLS_SUBDIR);
 	}
 
+	/** Returns true when a completed task meets the criteria to trigger background skill synthesis. */
+	willAttemptGeneration(record: TaskExecutionRecord): boolean {
+		if (!this._config.enabled || !record.success) {
+			return false;
+		}
+		if (record.toolCalls.length < this._config.minToolCalls && record.userCorrections.length === 0) {
+			return false;
+		}
+		return Boolean(this._resolveModelId());
+	}
+
 	/**
 	 * Called after an agent turn finishes. Decides whether to distill a skill
 	 * and writes it asynchronously. Never throws — failures are logged.

@@ -15,6 +15,7 @@ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/common/markers.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { locateMobiusSource, MOBIUS_SOURCE_ROOT, TOOL_AUTHORING_HINT, workspaceToolPath } from './continueToolAuthoring.js';
@@ -79,7 +80,7 @@ import { normalizeToolArguments, resolveToolPath, toolPathArgument } from './con
 import { executeGodotTool, bootstrapGameModeGodotLivePreview, createGodotAutoPreviewState, createGodotToolHost, ensureGodotPreviewLaunched, gameDevSystemHint, GodotAutoPreviewState, isGameDevProjectUri, isGodotTool, openGodotLiveEditorIfNeeded, trackGodotToolCall, userRequestedGodotOpen } from './continueGodotTools.js';
 import { bootstrapChipModeDetect, createFpgaToolHost, executeFpgaTool, isFpgaTool } from './continueFpgaTools.js';
 import { buildEccAdvisory, executeEccPreflight, executeEccTool, findEccRootUri, isEccTool, resolveEccRootUri } from './continueEccWorkflow.js';
-import { type AutoRoutingCardItem, extractStackLabels, formatAutoRoutingCard, formatLiveCapabilityBadge, SelectionEvidenceTracker, selectionEvidenceForTool } from './continueSelectionEvidence.js';
+import { type AutoRoutingCardItem, extractStackLabels, formatAutoRoutingCard, formatLiveCapabilityBadge, formatSelfEvolvedSkillBadge, SelectionEvidenceTracker, selectionEvidenceForTool } from './continueSelectionEvidence.js';
 import { chipDesignSystemHint, isChipModeExplicitlySelected } from './continueChipDesign.js';
 import { isPptModeExplicitlySelected, loadPptMasterSkill, pptModeSystemHint } from './continuePptMode.js';
 import { inferMobiusModeFromPrompt } from './continueMobiusModeRouting.js';
@@ -691,6 +692,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 		private readonly _dialogService: IDialogService,
 		private readonly _chatService: IChatService,
 		private readonly _workspaceTrust: IWorkspaceTrustManagementService,
+		private readonly _notificationService: INotificationService,
 	) {
 		super();
 		this._skillEmbeddingIndex = new ContinueSkillEmbeddingIndex(
@@ -831,6 +833,8 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 			?? this._workspaceService.getWorkspace().folders[0]?.uri;
 		let eccRoot: URI | undefined;
 		const selectionEvidence = new SelectionEvidenceTracker();
+		let stackLabels: string[] = [];
+		let suggestedSkillCards: AutoRoutingCardItem[] = [];
 		let eccPreflightResult: import('./continueEccWorkflow.js').EccPreflightResult | undefined;
 		if (isAgentMode && !isSubagentInvocation) {
 			eccRoot = await findEccRootUri(this._fileService, cwd, this._workspaceService, this._getAppRoot())
@@ -1022,7 +1026,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 				pushRef(active.uri);
 			}
 
-			const suggestedSkillCards: AutoRoutingCardItem[] = suggestedSkills.map(s => ({
+			suggestedSkillCards = suggestedSkills.map(s => ({
 				name: s.name,
 				uri: s.uri,
 				path: s.path,
@@ -1039,7 +1043,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 				activation: a.activation,
 			}));
 
-			const stackLabels = eccPreflightResult?.ok ? extractStackLabels(eccPreflightResult.projectType) : [];
+			stackLabels = eccPreflightResult?.ok ? extractStackLabels(eccPreflightResult.projectType) : [];
 			const routingCard = formatAutoRoutingCard({
 				activeAgent: activeAgentCard,
 				activeSkills: activeSkillCards,
@@ -1134,7 +1138,7 @@ class ContinueChatAgent extends Disposable implements IChatAgentImplementation {
 						);
 					},
 				});
-				const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary();
+				const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary({ suggestedSkills: suggestedSkillCards, stack: stackLabels });
 				if (summaryMd) {
 					progress([{ kind: 'markdownContent', content: summaryMd }]);
 				}
@@ -2477,7 +2481,7 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		}
 
 		if (isAgentMode && !isSubagentInvocation) {
-			const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary();
+			const summaryMd = selectionEvidence.formatCapabilitiesUsedSummary({ suggestedSkills: suggestedSkillCards, stack: stackLabels });
 			if (summaryMd) {
 				progress([{ kind: 'markdownContent', content: summaryMd }]);
 			}
@@ -2532,23 +2536,52 @@ Documentation-only edit (README / markdown). Workflow: read_file on the named .m
 		// are auto-discovered by the hybrid router on the next session.
 		if (exitedOnTaskComplete && isAgentMode && toolStats.writeSuccess > 0 && !token.isCancellationRequested) {
 			const record = taskRecorder.finish(true, lastAssistantText || '');
+			if (this._selfEvolving.willAttemptGeneration(record)) {
+				progress([{
+					kind: 'markdownContent',
+					content: new MarkdownString(
+						localize(
+							'continue.selfEvolvingTriggered',
+							"\n\n$(sparkle) **Mobius Self-Evolving** — evaluating this task in the background to distill a reusable skill...\n",
+						),
+						{ supportThemeIcons: true },
+					),
+				}]);
+			}
 			this._selfEvolving.maybeGenerateFromTask(record, CancellationToken.None)
 				.then(generated => {
 					if (generated) {
 						this._logService.info(
 							`[SelfEvolving] ${generated.created ? 'Created' : 'Updated'} skill: ${generated.name}`,
 						);
-						progress([{
-							kind: 'markdownContent',
-							content: new MarkdownString(
-								localize(
-									'continue.selfEvolvedSkill',
-									"\n\n🧠 _Self-evolved skill: `{0}` saved to `{1}`. It will auto-load on matching future tasks._",
-									generated.name,
-									generated.path,
-								),
-							),
-						}]);
+						// Surface immediately via VS Code notification so it is always visible even after the chat stream closes.
+						const actionLabel = generated.created
+							? localize('continue.selfEvolved.notifCreated', 'New skill created: "{0}" (auto-loads on matching tasks).', generated.name)
+							: localize('continue.selfEvolved.notifUpdated', 'Skill updated: "{0}".', generated.name);
+						this._notificationService.notify({
+							severity: Severity.Info,
+							message: actionLabel,
+							actions: {
+								primary: [{
+									id: 'continue.openSelfEvolvedSkill',
+									label: localize('continue.selfEvolved.openSkill', 'Open SKILL.md'),
+									tooltip: generated.path,
+									class: undefined,
+									enabled: true,
+									run: () => {
+										void this._commandService.executeCommand('vscode.open', URI.file(generated.path));
+									},
+								}],
+							},
+						});
+						try {
+							progress([{
+								kind: 'markdownContent',
+								content: formatSelfEvolvedSkillBadge(generated),
+							}]);
+						} catch {
+							// Response stream may already be finalized after invoke() returns.
+						}
 					}
 				})
 				.catch(err => this._logService.warn('[SelfEvolving] Background generation failed', err));
@@ -5228,6 +5261,7 @@ class ContinueChatAgentContribution extends Disposable implements IWorkbenchCont
 			@IDialogService dialogService: IDialogService,
 			@IChatService chatService: IChatService,
 			@IWorkspaceTrustManagementService workspaceTrust: IWorkspaceTrustManagementService,
+			@INotificationService notificationService: INotificationService,
 		) {
 			super();
 
@@ -5249,6 +5283,7 @@ class ContinueChatAgentContribution extends Disposable implements IWorkbenchCont
 				dialogService,
 				chatService,
 				workspaceTrust,
+				notificationService,
 			));
 		const registrations: Array<{
 			id: string;

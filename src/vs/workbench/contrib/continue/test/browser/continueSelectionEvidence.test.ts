@@ -12,6 +12,7 @@ import {
 	formatLiveCapabilityBadge,
 	formatRoutingCandidates,
 	formatSelectionEvidence,
+	formatSelfEvolvedSkillBadge,
 	SelectionEvidenceTracker,
 	selectionEvidenceForTool,
 	shouldShowEccPreflight,
@@ -163,5 +164,51 @@ suite('Continue selection evidence', () => {
 		assert.ok(summary.value.includes('`security-reviewer`'));
 		assert.ok(summary.value.includes('`security-review`'));
 		assert.ok(summary.value.includes('`code-reviewer`'));
+	});
+
+	test('reports none and unactivated suggested skills when routing ran without skill adoption', () => {
+		const tracker = new SelectionEvidenceTracker();
+		const stackOnly = tracker.formatCapabilitiesUsedSummary({ stack: ['python'] });
+		assert.ok(stackOnly);
+		assert.ok(stackOnly.value.includes('Used in this turn'));
+		assert.ok(stackOnly.value.includes('none'));
+
+		const unusedSuggested = tracker.formatCapabilitiesUsedSummary({
+			stack: ['python'],
+			suggestedSkills: [{ name: 'doc-writer' }, { name: 'pytest-helper' }],
+		});
+		assert.ok(unusedSuggested);
+		assert.ok(unusedSuggested.value.includes('none'));
+		assert.ok(unusedSuggested.value.includes('`doc-writer`'));
+		assert.ok(unusedSuggested.value.includes('`pytest-helper`'));
+		assert.ok(unusedSuggested.value.includes('not activated'));
+
+		tracker.add({ kind: 'skill', outcome: 'success', name: 'doc-writer', tool: 'use_skill' });
+		const partial = tracker.formatCapabilitiesUsedSummary({
+			suggestedSkills: [{ name: 'doc-writer' }, { name: 'pytest-helper' }],
+		});
+		assert.ok(partial);
+		assert.ok(partial.value.includes('`doc-writer`'));
+		assert.ok(partial.value.includes('not activated: `pytest-helper`'));
+	});
+
+	test('formats self-evolved skill badge with clickable link and action label', () => {
+		const created = formatSelfEvolvedSkillBadge({
+			name: 'optical-disc-analysis',
+			path: URI.joinPath(cwd, '.agents/skills/auto/optical-disc-analysis/SKILL.md').fsPath,
+			created: true,
+			description: 'Use when analyzing holographic storage tradeoffs',
+		});
+		assert.strictEqual(created.supportThemeIcons, true);
+		assert.ok(created.value.includes('New Skill Learned'));
+		assert.ok(created.value.includes('created'));
+		assert.ok(created.value.includes('`optical-disc-analysis`'));
+
+		const updated = formatSelfEvolvedSkillBadge({
+			name: 'optical-disc-analysis',
+			path: URI.joinPath(cwd, '.agents/skills/auto/optical-disc-analysis/SKILL.md').fsPath,
+			created: false,
+		});
+		assert.ok(updated.value.includes('updated'));
 	});
 });
